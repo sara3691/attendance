@@ -1,0 +1,57 @@
+import { apiClient } from "@/services/api";
+import type { PaginatedResponse } from "@/types/academics";
+import type { AttendanceSession, AttendanceStatusType } from "@/types/attendance";
+
+export async function listAttendanceSessions() {
+  const { data } = await apiClient.get<PaginatedResponse<AttendanceSession>>(
+    "/attendance/sessions/"
+  );
+  return data.results;
+}
+
+export async function openAttendanceSession(payload: {
+  timetable_session: string;
+  academic_date?: string;
+}) {
+  const { data } = await apiClient.post<AttendanceSession>(
+    "/attendance/sessions/open/",
+    payload
+  );
+  return data;
+}
+
+export async function submitAttendanceSession(
+  sessionId: string,
+  payload: {
+    lock_immediately: boolean;
+    records: { student_enrollment: string; status: AttendanceStatusType; remarks?: string }[];
+  }
+) {
+  const { data } = await apiClient.post<AttendanceSession>(
+    `/attendance/sessions/${sessionId}/submit/`,
+    payload
+  );
+  return data;
+}
+
+export async function correctAttendanceRecords(
+  sessionId: string,
+  payload: {
+    reason: string;
+    corrections: { student_enrollment: string; status: AttendanceStatusType; remarks?: string }[];
+  }
+) {
+  const { data } = await apiClient.post<AttendanceSession>(
+    `/attendance/sessions/${sessionId}/correct/`,
+    payload
+  );
+  return data;
+}
+
+export async function cancelAttendanceSession(sessionId: string, cancellation_reason: string) {
+  const { data } = await apiClient.post<AttendanceSession>(
+    `/attendance/sessions/${sessionId}/cancel/`,
+    { cancellation_reason }
+  );
+  return data;
+}

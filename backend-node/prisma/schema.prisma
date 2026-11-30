@@ -1,0 +1,925 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id                    String    @id @default(uuid())
+  email                 String    @unique
+  username              String    @unique
+  full_name             String
+  password              String
+  is_active             Boolean   @default(true)
+  is_staff              Boolean   @default(false)
+  is_superuser          Boolean   @default(false)
+  failed_login_attempts Int       @default(0)
+  locked_until          DateTime?
+  last_login            DateTime?
+  created_at            DateTime  @default(now())
+  updated_at            DateTime  @updatedAt
+
+  role_assignments       RoleAssignment[]
+  sessions               UserSession[]
+  staff_profile          StaffProfile?
+  student_profile        Student?
+  audit_logs             AuditLog[]
+  notifications          Notification[]
+  reviewed_leaves        LeaveRequest[]            @relation("LeaveReviewer")
+  approved_substitutions SubstituteApproval[]      @relation("SubstituteApprover")
+  attendance_corrections AttendanceCorrectionLog[] @relation("AttendanceCorrector")
+  mark_corrections       MarkCorrectionLog[]       @relation("MarkCorrector")
+  excel_import_jobs      ExcelImportJob[]
+
+  @@index([created_at])
+  @@map("accounts_user")
+}
+
+model UserSession {
+  id          String   @id
+  user_id     String
+  auth_hash   String
+  ip_address  String?
+  user_agent  String   @default("")
+  expires_at  DateTime
+  created_at  DateTime @default(now())
+  updated_at  DateTime @updatedAt
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id])
+  @@index([expires_at])
+  @@map("accounts_session")
+}
+
+model BlacklistedToken {
+  id         String   @id @default(uuid())
+  jti        String   @unique
+  expires_at DateTime
+  created_at DateTime @default(now())
+
+  @@index([expires_at])
+  @@map("accounts_blacklisted_token")
+}
+
+model RoleAssignment {
+  id            String   @id @default(uuid())
+  user_id       String
+  role          String
+  university_id String?
+  department_id String?
+  is_active     Boolean  @default(true)
+  created_at    DateTime @default(now())
+  updated_at    DateTime @updatedAt
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id])
+  @@index([university_id])
+  @@index([department_id])
+  @@index([is_active])
+  @@map("accounts_role_assignment")
+}
+
+model University {
+  id            String    @id @default(uuid())
+  name          String
+  code          String
+  timezone      String    @default("Asia/Kolkata")
+  address       String    @default("")
+  contact_email String    @default("")
+  is_active     Boolean   @default(true)
+  is_deleted    Boolean   @default(false)
+  deleted_at    DateTime?
+  deleted_by_id String?
+  created_at    DateTime  @default(now())
+  updated_at    DateTime  @updatedAt
+
+  departments        Department[]
+  academic_years     AcademicYear[]
+  staff_members      StaffProfile[]
+  students           Student[]
+  timetable_config   TimetableConfiguration?
+  period_templates   PeriodTemplate[]
+  saturday_overrides SaturdayOverride[]
+  holidays           Holiday[]
+  academic_rules     AcademicRule[]
+  import_jobs        ExcelImportJob[]
+
+  @@index([is_deleted])
+  @@map("university_university")
+}
+
+model Department {
+  id            String    @id @default(uuid())
+  university_id String
+  name          String
+  code          String
+  is_active     Boolean   @default(true)
+  is_deleted    Boolean   @default(false)
+  deleted_at    DateTime?
+  deleted_by_id String?
+  created_at    DateTime  @default(now())
+  updated_at    DateTime  @updatedAt
+
+  university    University       @relation(fields: [university_id], references: [id], onDelete: Restrict)
+  courses       Course[]
+  staff_members StaffProfile[]
+  students      Student[]
+  subjects      Subject[]
+  holidays      Holiday[]
+  import_jobs   ExcelImportJob[]
+
+  @@index([university_id])
+  @@index([is_deleted])
+  @@map("departments_department")
+}
+
+model Course {
+  id             String    @id @default(uuid())
+  department_id  String
+  name           String
+  code           String
+  duration_years Int       @default(3)
+  is_active      Boolean   @default(true)
+  is_deleted     Boolean   @default(false)
+  deleted_at     DateTime?
+  deleted_by_id  String?
+  created_at     DateTime  @default(now())
+  updated_at     DateTime  @updatedAt
+
+  department       Department          @relation(fields: [department_id], references: [id], onDelete: Restrict)
+  class_sections   ClassSection[]
+  subjects         Subject[]
+  enrollments      StudentEnrollment[]
+  rule_assignments RuleAssignment[]
+  import_jobs      ExcelImportJob[]
+
+  @@index([department_id])
+  @@index([is_deleted])
+  @@map("academics_course")
+}
+
+model AcademicYear {
+  id            String    @id @default(uuid())
+  university_id String
+  name          String
+  start_date    String
+  end_date      String
+  is_current    Boolean   @default(false)
+  is_active     Boolean   @default(true)
+  is_deleted    Boolean   @default(false)
+  deleted_at    DateTime?
+  deleted_by_id String?
+  created_at    DateTime  @default(now())
+  updated_at    DateTime  @updatedAt
+
+  university        University                @relation(fields: [university_id], references: [id], onDelete: Restrict)
+  semesters         Semester[]
+  subjects          Subject[]
+  enrollments       StudentEnrollment[]
+  rule_assignments  RuleAssignment[]
+  assessment_cycles InternalAssessmentCycle[]
+  import_jobs       ExcelImportJob[]
+
+  @@index([university_id])
+  @@index([is_deleted])
+  @@map("academics_academic_year")
+}
+
+model Semester {
+  id               String    @id @default(uuid())
+  academic_year_id String
+  name             String
+  number           Int
+  start_date       String
+  end_date         String
+  is_current       Boolean   @default(false)
+  is_active        Boolean   @default(true)
+  is_deleted       Boolean   @default(false)
+  deleted_at       DateTime?
+  deleted_by_id    String?
+  created_at       DateTime  @default(now())
+  updated_at       DateTime  @updatedAt
+
+  academic_year     AcademicYear              @relation(fields: [academic_year_id], references: [id], onDelete: Restrict)
+  class_sections    ClassSection[]
+  subjects          Subject[]
+  enrollments       StudentEnrollment[]
+  rule_assignments  RuleAssignment[]
+  assessment_cycles InternalAssessmentCycle[]
+  import_jobs       ExcelImportJob[]
+
+  @@index([academic_year_id])
+  @@index([is_deleted])
+  @@map("academics_semester")
+}
+
+model ClassSection {
+  id            String    @id @default(uuid())
+  course_id     String
+  semester_id   String
+  name          String
+  room_code     String    @default("")
+  is_active     Boolean   @default(true)
+  is_deleted    Boolean   @default(false)
+  deleted_at    DateTime?
+  deleted_by_id String?
+  created_at    DateTime  @default(now())
+  updated_at    DateTime  @updatedAt
+
+  course              Course                    @relation(fields: [course_id], references: [id], onDelete: Restrict)
+  semester            Semester                  @relation(fields: [semester_id], references: [id], onDelete: Restrict)
+  enrollments         StudentEnrollment[]
+  staff_assignments   StaffSubjectAssignment[]
+  timetable_versions  TimetableVersion[]
+  saturday_overrides  SaturdayOverride[]
+  holidays            Holiday[]
+  attendance_sessions AttendanceSession[]
+  rule_assignments    RuleAssignment[]
+  assessment_cycles   InternalAssessmentCycle[]
+  import_jobs         ExcelImportJob[]
+
+  @@index([course_id])
+  @@index([semester_id])
+  @@index([is_deleted])
+  @@map("academics_class_section")
+}
+
+model StaffProfile {
+  id            String    @id @default(uuid())
+  user_id       String    @unique
+  university_id String
+  department_id String
+  employee_code String
+  designation   String    @default("Assistant Professor")
+  phone         String    @default("")
+  is_active     Boolean   @default(true)
+  is_deleted    Boolean   @default(false)
+  deleted_at    DateTime?
+  deleted_by_id String?
+  created_at    DateTime  @default(now())
+  updated_at    DateTime  @updatedAt
+
+  user                       User                     @relation(fields: [user_id], references: [id], onDelete: Restrict)
+  university                 University               @relation(fields: [university_id], references: [id], onDelete: Restrict)
+  department                 Department               @relation(fields: [department_id], references: [id], onDelete: Restrict)
+  subject_assignments        StaffSubjectAssignment[]
+  timetable_sessions         TimetableSession[]
+  leave_requests             LeaveRequest[]
+  substitute_requests_sent   SubstituteRequest[]      @relation("SubReqSent")
+  substitute_requests_recv   SubstituteRequest[]      @relation("SubReqRecv")
+  substitute_approvals       SubstituteApproval[]
+  scheduled_attendance       AttendanceSession[]      @relation("AttScheduled")
+  marked_attendance_sessions AttendanceSession[]      @relation("AttMarkedBy")
+
+  @@index([university_id])
+  @@index([department_id])
+  @@index([is_deleted])
+  @@map("staff_profile")
+}
+
+model Student {
+  id                  String    @id @default(uuid())
+  university_id       String
+  department_id       String
+  registration_number String
+  full_name           String
+  date_of_birth       String?
+  email               String    @default("")
+  phone               String    @default("")
+  guardian_name       String    @default("")
+  metadata            Json
+  is_active           Boolean   @default(true)
+  user_id             String?   @unique
+  is_deleted          Boolean   @default(false)
+  deleted_at          DateTime?
+  deleted_by_id       String?
+  created_at          DateTime  @default(now())
+  updated_at          DateTime  @updatedAt
+
+  university  University          @relation(fields: [university_id], references: [id], onDelete: Restrict)
+  department  Department          @relation(fields: [department_id], references: [id], onDelete: Restrict)
+  user        User?               @relation(fields: [user_id], references: [id], onDelete: SetNull)
+  enrollments StudentEnrollment[]
+
+  @@index([university_id])
+  @@index([department_id])
+  @@index([registration_number])
+  @@index([is_deleted])
+  @@map("students_student")
+}
+
+model StudentEnrollment {
+  id               String    @id @default(uuid())
+  student_id       String
+  academic_year_id String
+  semester_id      String
+  course_id        String
+  class_section_id String
+  roll_number      String    @default("")
+  status           String    @default("ACTIVE")
+  enrolled_at      DateTime  @default(now())
+  is_deleted       Boolean   @default(false)
+  deleted_at       DateTime?
+  deleted_by_id    String?
+  created_at       DateTime  @default(now())
+  updated_at       DateTime  @updatedAt
+
+  student            Student             @relation(fields: [student_id], references: [id], onDelete: Restrict)
+  academic_year      AcademicYear        @relation(fields: [academic_year_id], references: [id], onDelete: Restrict)
+  semester           Semester            @relation(fields: [semester_id], references: [id], onDelete: Restrict)
+  course             Course              @relation(fields: [course_id], references: [id], onDelete: Restrict)
+  class_section      ClassSection        @relation(fields: [class_section_id], references: [id], onDelete: Restrict)
+  attendance_records StudentAttendance[]
+  test_marks         StudentTestMark[]
+  finalized_results  FinalizedResult[]
+
+  @@index([student_id])
+  @@index([class_section_id])
+  @@index([status])
+  @@index([is_deleted])
+  @@map("students_enrollment")
+}
+
+model Subject {
+  id                 String    @id @default(uuid())
+  department_id      String
+  course_id          String
+  academic_year_id   String
+  semester_id        String
+  code               String
+  name               String
+  subject_type       String    @default("THEORY")
+  max_internal_marks Decimal   @default(25.00)
+  is_active          Boolean   @default(true)
+  is_deleted         Boolean   @default(false)
+  deleted_at         DateTime?
+  deleted_by_id      String?
+  created_at         DateTime  @default(now())
+  updated_at         DateTime  @updatedAt
+
+  department          Department                @relation(fields: [department_id], references: [id], onDelete: Restrict)
+  course              Course                    @relation(fields: [course_id], references: [id], onDelete: Restrict)
+  academic_year       AcademicYear              @relation(fields: [academic_year_id], references: [id], onDelete: Restrict)
+  semester            Semester                  @relation(fields: [semester_id], references: [id], onDelete: Restrict)
+  staff_assignments   StaffSubjectAssignment[]
+  timetable_sessions  TimetableSession[]
+  attendance_sessions AttendanceSession[]
+  rule_assignments    RuleAssignment[]
+  assessment_cycles   InternalAssessmentCycle[]
+
+  @@index([department_id])
+  @@index([course_id, semester_id])
+  @@index([is_deleted])
+  @@map("subjects_subject")
+}
+
+model StaffSubjectAssignment {
+  id               String    @id @default(uuid())
+  staff_id         String
+  class_section_id String
+  subject_id       String
+  is_primary       Boolean   @default(true)
+  is_active        Boolean   @default(true)
+  assigned_by_id   String?
+  is_deleted       Boolean   @default(false)
+  deleted_at       DateTime?
+  deleted_by_id    String?
+  created_at       DateTime  @default(now())
+  updated_at       DateTime  @updatedAt
+
+  staff         StaffProfile @relation(fields: [staff_id], references: [id], onDelete: Restrict)
+  class_section ClassSection @relation(fields: [class_section_id], references: [id], onDelete: Restrict)
+  subject       Subject      @relation(fields: [subject_id], references: [id], onDelete: Restrict)
+
+  @@index([staff_id])
+  @@index([class_section_id])
+  @@index([subject_id])
+  @@index([is_deleted])
+  @@map("subjects_staff_assignment")
+}
+
+model TimetableConfiguration {
+  id               String   @id @default(uuid())
+  university_id    String   @unique
+  regular_weekdays Json
+  created_at       DateTime @default(now())
+  updated_at       DateTime @updatedAt
+
+  university University @relation(fields: [university_id], references: [id], onDelete: Cascade)
+
+  @@map("timetable_config")
+}
+
+model PeriodTemplate {
+  id            String    @id @default(uuid())
+  university_id String
+  name          String
+  period_number Int
+  start_time    String
+  end_time      String
+  is_break      Boolean   @default(false)
+  is_active     Boolean   @default(true)
+  is_deleted    Boolean   @default(false)
+  deleted_at    DateTime?
+  deleted_by_id String?
+  created_at    DateTime  @default(now())
+  updated_at    DateTime  @updatedAt
+
+  university University @relation(fields: [university_id], references: [id], onDelete: Restrict)
+
+  @@index([university_id])
+  @@index([is_deleted])
+  @@map("timetable_period_template")
+}
+
+model TimetableVersion {
+  id                 String    @id @default(uuid())
+  class_section_id   String
+  version_number     Int
+  status             String    @default("DRAFT")
+  is_saturday_custom Boolean   @default(false)
+  effective_from     String?
+  effective_to       String?
+  published_by_id    String?
+  published_at       DateTime?
+  notes              String    @default("")
+  created_at         DateTime  @default(now())
+  updated_at         DateTime  @updatedAt
+
+  class_section       ClassSection        @relation(fields: [class_section_id], references: [id], onDelete: Restrict)
+  sessions            TimetableSession[]
+  saturday_overrides  SaturdayOverride[]
+  attendance_sessions AttendanceSession[]
+
+  @@unique([class_section_id, version_number])
+  @@index([status])
+  @@map("timetable_version")
+}
+
+model TimetableSession {
+  id                   String   @id @default(uuid())
+  timetable_version_id String
+  day_of_week          Int
+  period_number        Int
+  start_time           String
+  end_time             String
+  subject_id           String?
+  staff_id             String?
+  room_code            String   @default("")
+  is_break             Boolean  @default(false)
+  created_at           DateTime @default(now())
+  updated_at           DateTime @updatedAt
+
+  timetable_version   TimetableVersion     @relation(fields: [timetable_version_id], references: [id], onDelete: Cascade)
+  subject             Subject?             @relation(fields: [subject_id], references: [id], onDelete: Restrict)
+  staff               StaffProfile?        @relation(fields: [staff_id], references: [id], onDelete: Restrict)
+  substitute_requests SubstituteRequest[]
+  substitute_approval SubstituteApproval[]
+  attendance_sessions AttendanceSession[]
+
+  @@unique([timetable_version_id, day_of_week, period_number])
+  @@index([staff_id])
+  @@index([day_of_week])
+  @@map("timetable_session")
+}
+
+model SaturdayOverride {
+  id                        String   @id @default(uuid())
+  university_id             String
+  academic_date             String
+  class_section_id          String?
+  mode                      String
+  follow_weekday            Int?
+  custom_timetable_version_id String?
+  reason                    String   @default("")
+  created_by_id             String?
+  created_at                DateTime @default(now())
+  updated_at                DateTime @updatedAt
+
+  university               University        @relation(fields: [university_id], references: [id], onDelete: Restrict)
+  class_section            ClassSection?     @relation(fields: [class_section_id], references: [id], onDelete: Restrict)
+  custom_timetable_version TimetableVersion? @relation(fields: [custom_timetable_version_id], references: [id], onDelete: Restrict)
+
+  @@unique([university_id, academic_date, class_section_id])
+  @@index([academic_date])
+  @@map("timetable_saturday_override")
+}
+
+model LeaveRequest {
+  id             String    @id @default(uuid())
+  staff_id       String
+  start_date     String
+  end_date       String
+  leave_type     String    @default("CASUAL")
+  reason         String
+  status         String    @default("PENDING")
+  reviewed_by_id String?
+  reviewed_at    DateTime?
+  review_remarks String    @default("")
+  created_at     DateTime  @default(now())
+  updated_at     DateTime  @updatedAt
+
+  staff               StaffProfile        @relation(fields: [staff_id], references: [id], onDelete: Restrict)
+  reviewed_by         User?               @relation("LeaveReviewer", fields: [reviewed_by_id], references: [id], onDelete: SetNull)
+  substitute_requests SubstituteRequest[]
+
+  @@index([staff_id])
+  @@index([status])
+  @@index([start_date, end_date])
+  @@map("holidays_leave_request")
+}
+
+model Holiday {
+  id               String    @id @default(uuid())
+  university_id    String
+  department_id    String?
+  class_section_id String?
+  date             String
+  holiday_type     String    @default("FULL_DAY")
+  title            String
+  description      String    @default("")
+  created_by_id    String?
+  is_deleted       Boolean   @default(false)
+  deleted_at       DateTime?
+  deleted_by_id    String?
+  created_at       DateTime  @default(now())
+  updated_at       DateTime  @updatedAt
+
+  university    University    @relation(fields: [university_id], references: [id], onDelete: Restrict)
+  department    Department?   @relation(fields: [department_id], references: [id], onDelete: Restrict)
+  class_section ClassSection? @relation(fields: [class_section_id], references: [id], onDelete: Restrict)
+
+  @@index([university_id, date])
+  @@index([is_deleted])
+  @@map("holidays_holiday")
+}
+
+model SubstituteRequest {
+  id                     String   @id @default(uuid())
+  requesting_staff_id    String
+  proposed_substitute_id String
+  timetable_session_id   String
+  academic_date          String
+  reason                 String
+  leave_request_id       String?
+  status                 String   @default("PENDING")
+  created_at             DateTime @default(now())
+  updated_at             DateTime @updatedAt
+
+  requesting_staff    StaffProfile        @relation("SubReqSent", fields: [requesting_staff_id], references: [id], onDelete: Restrict)
+  proposed_substitute StaffProfile        @relation("SubReqRecv", fields: [proposed_substitute_id], references: [id], onDelete: Restrict)
+  timetable_session   TimetableSession    @relation(fields: [timetable_session_id], references: [id], onDelete: Restrict)
+  leave_request       LeaveRequest?       @relation(fields: [leave_request_id], references: [id], onDelete: SetNull)
+  approval            SubstituteApproval?
+
+  @@index([requesting_staff_id])
+  @@index([proposed_substitute_id])
+  @@index([academic_date])
+  @@index([status])
+  @@map("substitutions_request")
+}
+
+model SubstituteApproval {
+  id                     String   @id @default(uuid())
+  substitute_request_id  String   @unique
+  approved_substitute_id String
+  approved_by_id         String
+  timetable_session_id   String
+  valid_date             String
+  period_number          Int
+  is_used                Boolean  @default(false)
+  expires_at             DateTime
+  approved_at            DateTime @default(now())
+  created_at             DateTime @default(now())
+  updated_at             DateTime @updatedAt
+
+  substitute_request  SubstituteRequest @relation(fields: [substitute_request_id], references: [id], onDelete: Cascade)
+  approved_substitute StaffProfile      @relation(fields: [approved_substitute_id], references: [id], onDelete: Restrict)
+  approved_by         User              @relation("SubstituteApprover", fields: [approved_by_id], references: [id], onDelete: Restrict)
+  timetable_session   TimetableSession  @relation(fields: [timetable_session_id], references: [id], onDelete: Restrict)
+
+  @@index([approved_substitute_id, valid_date])
+  @@map("substitutions_approval")
+}
+
+model AttendanceSession {
+  id                   String    @id @default(uuid())
+  timetable_session_id String?
+  timetable_version_id String
+  class_section_id     String
+  subject_id           String
+  scheduled_staff_id   String
+  marked_by_staff_id   String?
+  academic_date        String
+  period_number        Int
+  start_time           String
+  end_time             String
+  status               String    @default("PENDING")
+  cancellation_reason  String    @default("")
+  submitted_at         DateTime?
+  locked_at            DateTime?
+  created_at           DateTime  @default(now())
+  updated_at           DateTime  @updatedAt
+
+  timetable_session TimetableSession?   @relation(fields: [timetable_session_id], references: [id], onDelete: SetNull)
+  timetable_version TimetableVersion    @relation(fields: [timetable_version_id], references: [id], onDelete: Restrict)
+  class_section     ClassSection        @relation(fields: [class_section_id], references: [id], onDelete: Restrict)
+  subject           Subject             @relation(fields: [subject_id], references: [id], onDelete: Restrict)
+  scheduled_staff   StaffProfile        @relation("AttScheduled", fields: [scheduled_staff_id], references: [id], onDelete: Restrict)
+  marked_by_staff   StaffProfile?       @relation("AttMarkedBy", fields: [marked_by_staff_id], references: [id], onDelete: Restrict)
+  records           StudentAttendance[]
+
+  @@index([class_section_id, academic_date])
+  @@index([status])
+  @@map("attendance_session")
+}
+
+model StudentAttendance {
+  id                    String    @id @default(uuid())
+  attendance_session_id String
+  student_enrollment_id String
+  status                String    @default("PENDING")
+  remarks               String    @default("")
+  marked_by_id          String?
+  marked_at             DateTime?
+  created_at            DateTime  @default(now())
+  updated_at            DateTime  @updatedAt
+
+  attendance_session AttendanceSession         @relation(fields: [attendance_session_id], references: [id], onDelete: Cascade)
+  student_enrollment StudentEnrollment         @relation(fields: [student_enrollment_id], references: [id], onDelete: Restrict)
+  correction_logs    AttendanceCorrectionLog[]
+
+  @@unique([attendance_session_id, student_enrollment_id])
+  @@index([student_enrollment_id])
+  @@index([status])
+  @@map("attendance_student_attendance")
+}
+
+model AttendanceCorrectionLog {
+  id                    Int      @id @default(autoincrement())
+  student_attendance_id String
+  previous_status       String
+  new_status            String
+  reason                String
+  corrected_by_id       String
+  corrected_at          DateTime @default(now())
+
+  student_attendance StudentAttendance @relation(fields: [student_attendance_id], references: [id], onDelete: Cascade)
+  corrected_by       User              @relation("AttendanceCorrector", fields: [corrected_by_id], references: [id], onDelete: Restrict)
+
+  @@index([student_attendance_id])
+  @@map("attendance_correction_log")
+}
+
+model AcademicRule {
+  id            String   @id @default(uuid())
+  university_id String
+  name          String
+  rule_type     String   @default("COMBINED")
+  is_active     Boolean  @default(true)
+  created_at    DateTime @default(now())
+  updated_at    DateTime @updatedAt
+
+  university University    @relation(fields: [university_id], references: [id], onDelete: Restrict)
+  versions   RuleVersion[]
+
+  @@unique([university_id, name])
+  @@map("rules_engine_rule")
+}
+
+model RuleVersion {
+  id               String   @id @default(uuid())
+  academic_rule_id String
+  version_number   Int
+  effective_from   String
+  config           Json
+  created_by_id    String?
+  created_at       DateTime @default(now())
+  updated_at       DateTime @updatedAt
+
+  academic_rule     AcademicRule              @relation(fields: [academic_rule_id], references: [id], onDelete: Restrict)
+  assignments       RuleAssignment[]
+  assessment_cycles InternalAssessmentCycle[]
+  finalized_results FinalizedResult[]
+
+  @@unique([academic_rule_id, version_number])
+  @@map("rules_engine_version")
+}
+
+model RuleAssignment {
+  id               String   @id @default(uuid())
+  rule_version_id  String
+  academic_year_id String
+  semester_id      String
+  course_id        String?
+  class_section_id String?
+  subject_id       String?
+  is_active        Boolean  @default(true)
+  created_at       DateTime @default(now())
+  updated_at       DateTime @updatedAt
+
+  rule_version  RuleVersion   @relation(fields: [rule_version_id], references: [id], onDelete: Restrict)
+  academic_year AcademicYear  @relation(fields: [academic_year_id], references: [id], onDelete: Restrict)
+  semester      Semester      @relation(fields: [semester_id], references: [id], onDelete: Restrict)
+  course        Course?       @relation(fields: [course_id], references: [id], onDelete: Restrict)
+  class_section ClassSection? @relation(fields: [class_section_id], references: [id], onDelete: Restrict)
+  subject       Subject?      @relation(fields: [subject_id], references: [id], onDelete: Restrict)
+
+  @@index([academic_year_id, semester_id, is_active])
+  @@map("rules_engine_assignment")
+}
+
+model InternalAssessmentCycle {
+  id               String   @id @default(uuid())
+  academic_year_id String
+  semester_id      String
+  class_section_id String
+  subject_id       String
+  rule_version_id  String
+  name             String
+  status           String   @default("OPEN")
+  created_at       DateTime @default(now())
+  updated_at       DateTime @updatedAt
+
+  academic_year     AcademicYear      @relation(fields: [academic_year_id], references: [id], onDelete: Restrict)
+  semester          Semester          @relation(fields: [semester_id], references: [id], onDelete: Restrict)
+  class_section     ClassSection      @relation(fields: [class_section_id], references: [id], onDelete: Restrict)
+  subject           Subject           @relation(fields: [subject_id], references: [id], onDelete: Restrict)
+  rule_version      RuleVersion       @relation(fields: [rule_version_id], references: [id], onDelete: Restrict)
+  tests             AssessmentTest[]
+  finalized_results FinalizedResult[]
+
+  @@unique([class_section_id, subject_id, name])
+  @@index([status])
+  @@map("internal_assessment_cycle")
+}
+
+model AssessmentTest {
+  id             String   @id @default(uuid())
+  cycle_id       String
+  test_number    Int
+  name           String
+  max_marks      Decimal
+  conducted_date String?
+  created_at     DateTime @default(now())
+  updated_at     DateTime @updatedAt
+
+  cycle InternalAssessmentCycle @relation(fields: [cycle_id], references: [id], onDelete: Cascade)
+  marks StudentTestMark[]
+
+  @@unique([cycle_id, test_number])
+  @@map("internal_assessment_test")
+}
+
+model StudentTestMark {
+  id                    String   @id @default(uuid())
+  assessment_test_id    String
+  student_enrollment_id String
+  obtained_marks        Decimal?
+  status                String   @default("MISSING")
+  entered_by_id         String?
+  created_at            DateTime @default(now())
+  updated_at            DateTime @updatedAt
+
+  assessment_test    AssessmentTest      @relation(fields: [assessment_test_id], references: [id], onDelete: Cascade)
+  student_enrollment StudentEnrollment   @relation(fields: [student_enrollment_id], references: [id], onDelete: Restrict)
+  correction_logs    MarkCorrectionLog[]
+
+  @@unique([assessment_test_id, student_enrollment_id])
+  @@index([status])
+  @@map("internal_assessment_mark")
+}
+
+model MarkCorrectionLog {
+  id                   Int      @id @default(autoincrement())
+  student_test_mark_id String
+  previous_status      String
+  previous_marks       Decimal?
+  new_status           String
+  new_marks            Decimal?
+  reason               String
+  corrected_by_id      String
+  corrected_at         DateTime @default(now())
+
+  student_test_mark StudentTestMark @relation(fields: [student_test_mark_id], references: [id], onDelete: Cascade)
+  corrected_by      User            @relation("MarkCorrector", fields: [corrected_by_id], references: [id], onDelete: Restrict)
+
+  @@index([student_test_mark_id])
+  @@map("internal_assessment_mark_correction_log")
+}
+
+model FinalizedResult {
+  id                        String   @id @default(uuid())
+  cycle_id                  String
+  student_enrollment_id     String
+  rule_version_id           String
+  attendance_percentage     Decimal?
+  attendance_internal_marks Decimal
+  test1_percentage          Decimal?
+  test2_percentage          Decimal?
+  best_of_two_percentage    Decimal?
+  selected_test_number      Int?
+  assessment_internal_marks Decimal
+  total_internal_marks      Decimal
+  calculation_snapshot      Json
+  finalized_by_id           String
+  finalized_at              DateTime
+  created_at                DateTime @default(now())
+  updated_at                DateTime @updatedAt
+
+  cycle              InternalAssessmentCycle @relation(fields: [cycle_id], references: [id], onDelete: Restrict)
+  student_enrollment StudentEnrollment       @relation(fields: [student_enrollment_id], references: [id], onDelete: Restrict)
+  rule_version       RuleVersion             @relation(fields: [rule_version_id], references: [id], onDelete: Restrict)
+
+  @@unique([cycle_id, student_enrollment_id])
+  @@map("internal_assessment_finalized_result")
+}
+
+model ExcelImportJob {
+  id                String    @id @default(uuid())
+  uploaded_by_id    String
+  university_id     String
+  department_id     String
+  academic_year_id  String
+  semester_id       String
+  course_id         String
+  class_section_id  String
+  original_filename String
+  stored_path       String
+  file_size_bytes   Int
+  file_sha256       String
+  available_sheets  Json
+  selected_sheet    String    @default("")
+  detected_headers  Json
+  column_mapping    Json
+  duplicate_policy  String    @default("FAIL_ON_DUPLICATE")
+  status            String    @default("UPLOADED")
+  total_rows        Int       @default(0)
+  inserted_rows     Int       @default(0)
+  skipped_rows      Int       @default(0)
+  duplicate_rows    Int       @default(0)
+  failed_rows       Int       @default(0)
+  row_errors        Json
+  error_report_path String    @default("")
+  completed_at      DateTime?
+  created_at        DateTime  @default(now())
+  updated_at        DateTime  @updatedAt
+
+  uploaded_by   User         @relation(fields: [uploaded_by_id], references: [id], onDelete: Restrict)
+  university    University   @relation(fields: [university_id], references: [id], onDelete: Restrict)
+  department    Department   @relation(fields: [department_id], references: [id], onDelete: Restrict)
+  academic_year AcademicYear @relation(fields: [academic_year_id], references: [id], onDelete: Restrict)
+  semester      Semester     @relation(fields: [semester_id], references: [id], onDelete: Restrict)
+  course        Course       @relation(fields: [course_id], references: [id], onDelete: Restrict)
+  class_section ClassSection @relation(fields: [class_section_id], references: [id], onDelete: Restrict)
+
+  @@index([university_id, department_id])
+  @@index([status])
+  @@map("imports_excel_import_job")
+}
+
+model AuditLog {
+  id           String   @id @default(uuid())
+  actor_id     String?
+  action       String
+  entity_type  String
+  entity_id    String
+  before_state Json?
+  after_state  Json?
+  reason       String   @default("")
+  ip_address   String?
+  request_id   String   @default("")
+  created_at   DateTime @default(now())
+
+  actor User? @relation(fields: [actor_id], references: [id], onDelete: SetNull)
+
+  @@index([action])
+  @@index([entity_type])
+  @@index([entity_id])
+  @@index([request_id])
+  @@index([created_at])
+  @@map("audit_log")
+}
+
+model Notification {
+  id           String   @id @default(uuid())
+  recipient_id String
+  title        String
+  message      String
+  category     String   @default("SYSTEM")
+  is_read      Boolean  @default(false)
+  link         String   @default("")
+  created_at   DateTime @default(now())
+  updated_at   DateTime @updatedAt
+
+  recipient User @relation(fields: [recipient_id], references: [id], onDelete: Cascade)
+
+  @@index([recipient_id, is_read])
+  @@index([created_at])
+  @@map("notifications_notification")
+}

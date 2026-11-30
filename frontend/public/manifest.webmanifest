@@ -1,0 +1,9 @@
+{
+  "name": "UniPulse ERP — University Attendance & Internal Assessment",
+  "short_name": "UniPulse ERP",
+  "start_url": "/dashboard",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#1d4ed8",
+  "icons": []
+}

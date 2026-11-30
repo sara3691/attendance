@@ -1,0 +1,741 @@
+import type { FastifyInstance } from "fastify";
+import type { Prisma } from "@prisma/client";
+import { z } from "zod";
+import { NotFoundError, PermissionDeniedError, ValidationError } from "../../common/errors.js";
+import { buildPaginatedResponse, parsePagination } from "../../common/pagination.js";
+import { getCalendarWeekday, getUniversityToday } from "../../common/timezone.js";
+import { prisma } from "../../db/prisma.js";
+import {
+  getScopedDepartmentIds,
+  getScopedUniversityIds,
+  getUserRoles,
+  requireDepartmentAdminOrAbove,
+  requireTeachingStaffOrAbove,
+  requireUniversityAdmin,
+  RoleChoices,
+} from "../accounts/permissions.js";
+import {
+  publishTimetableVersion,
+  validateTimetableSessionConflicts,
+} from "./timetable.service.js";
+
+const timeRegex = /^\d{2}:\d{2}(:\d{2})?$/;
+function normalizeTime(t: string): string {
+  return t.length === 5 ? `${t}:00` : t;
+}
+
+const configCreateSchema = z.object({
+  university: z.string().uuid(),
+  regular_weekdays: z
+    .array(z.number().int().min(0).max(6))
+    .min(1)
+    .default([0, 1, 2, 3, 4]),
+});
+
+const periodCreateSchema = z.object({
+  university: z.string().uuid(),
+  name: z.string().min(1).max(64),
+  period_number: z.number().int().min(1),
+  start_time: z.string().regex(timeRegex),
+  end_time: z.string().regex(timeRegex),
+  is_break: z.boolean().optional().default(false),
+  is_active: z.boolean().optional().default(true),
+});
+
+const versionCreateSchema = z.object({
+  class_section: z.string().uuid(),
+  is_saturday_custom: z.boolean().optional().default(false),
+  notes: z.string().optional().default(""),
+});
+
+const sessionCreateSchema = z.object({
+  timetable_version: z.string().uuid(),
+  day_of_week: z.number().int().min(0).max(6),
+  period_number: z.number().int().min(1),
+  start_time: z.string().regex(timeRegex),
+  end_time: z.string().regex(timeRegex),
+  subject: z.string().uuid().nullable().optional(),
+  staff: z.string().uuid().nullable().optional(),
+  room_code: z.string().max(32).optional().default(""),
+  is_break: z.boolean().optional().default(false),
+});
+
+const overrideCreateSchema = z.object({
+  university: z.string().uuid(),
+  academic_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  class_section: z.string().uuid().nullable().optional(),
+  mode: z.enum(["FOLLOW_WEEKDAY", "CUSTOM_VERSION", "SPECIAL_WORKING_DAY", "NO_CLASSES"]),
+  follow_weekday: z.number().int().min(0).max(4).nullable().optional(),
+  custom_timetable_version: z.string().uuid().nullable().optional(),
+  reason: z.string().max(255).optional().default(""),
+});
+
+const sessionInclude = {
+  subject: { select: { code: true, name: true } },
+  staff: { include: { user: { select: { full_name: true } } } },
+  timetable_version: {
+    include: {
+      class_section: {
+        include: {
+          course: { select: { code: true } },
+          semester: { select: { name: true } },
+        },
+      },
+    },
+  },
+} satisfies Prisma.TimetableSessionInclude;
+
+type SessionWithIncludes = Prisma.TimetableSessionGetPayload<{
+  include: typeof sessionInclude;
+}>;
+
+export function serializeTimetableSession(s: SessionWithIncludes) {
+  const cls = s.timetable_version.class_section;
+  return {
+    id: s.id,
+    timetable_version: s.timetable_version_id,
+    class_section_id: cls.id,
+    class_section_label: `${cls.course.code} ${cls.name} (${cls.semester.name})`,
+    day_of_week: s.day_of_week,
+    period_number: s.period_number,
+    start_time: s.start_time,
+    end_time: s.end_time,
+    subject: s.subject_id,
+    subject_code: s.subject?.code ?? null,
+    subject_name: s.subject?.name ?? null,
+    staff: s.staff_id,
+    staff_name: s.staff?.user.full_name ?? null,
+    staff_employee_code: s.staff?.employee_code ?? null,
+    room_code: s.room_code,
+    is_break: s.is_break,
+  };
+}
+
+const versionInclude = {
+  class_section: {
+    include: {
+      course: { select: { code: true, department_id: true } },
+      semester: { select: { name: true } },
+    },
+  },
+  sessions: {
+    include: sessionInclude,
+    orderBy: [{ day_of_week: "asc" }, { period_number: "asc" }],
+  },
+} satisfies Prisma.TimetableVersionInclude;
+
+type VersionWithIncludes = Prisma.TimetableVersionGetPayload<{
+  include: typeof versionInclude;
+}>;
+
+function serializeVersion(v: VersionWithIncludes) {
+  return {
+    id: v.id,
+    class_section: v.class_section_id,
+    class_section_label: `${v.class_section.course.code} ${v.class_section.name} (${v.class_section.semester.name})`,
+    version_number: v.version_number,
+    status: v.status,
+    is_saturday_custom: v.is_saturday_custom,
+    effective_from: v.effective_from,
+    effective_to: v.effective_to,
+    published_at: v.published_at?.toISOString() ?? null,
+    notes: v.notes,
+    sessions: v.sessions.map(serializeTimetableSession),
+    created_at: v.created_at.toISOString(),
+  };
+}
+
+export async function timetableRoutes(app: FastifyInstance) {
+  // ---- Configs ----
+  app.get("/configs/", { preHandler: [requireTeachingStaffOrAbove] }, async (request) => {
+    const { page, pageSize, skip, take } = parsePagination(request);
+    const univIds = getScopedUniversityIds(request.user!);
+    const where = univIds !== null ? { university_id: { in: Array.from(univIds) } } : {};
+    const [count, rows] = await Promise.all([
+      prisma.timetableConfiguration.count({ where }),
+      prisma.timetableConfiguration.findMany({ where, skip, take }),
+    ]);
+    return buildPaginatedResponse({
+      count,
+      results: rows.map((c) => ({
+        id: c.id,
+        university: c.university_id,
+        regular_weekdays: c.regular_weekdays,
+        created_at: c.created_at.toISOString(),
+        updated_at: c.updated_at.toISOString(),
+      })),
+      page,
+      pageSize,
+      request,
+    });
+  });
+
+  app.post("/configs/", { preHandler: [requireUniversityAdmin] }, async (request, reply) => {
+    const body = configCreateSchema.parse(request.body);
+    const univIds = getScopedUniversityIds(request.user!);
+    if (univIds !== null && !univIds.has(body.university)) {
+      throw new PermissionDeniedError("Cannot configure timetable for another university.");
+    }
+    const weekdays = Array.from(new Set(body.regular_weekdays)).sort((a, b) => a - b);
+    const obj = await prisma.timetableConfiguration.create({
+      data: { university_id: body.university, regular_weekdays: weekdays },
+    });
+    return reply.status(201).send({
+      id: obj.id,
+      university: obj.university_id,
+      regular_weekdays: obj.regular_weekdays,
+      created_at: obj.created_at.toISOString(),
+      updated_at: obj.updated_at.toISOString(),
+    });
+  });
+
+  // ---- Period Templates ----
+  app.get("/period-templates/", { preHandler: [requireTeachingStaffOrAbove] }, async (request) => {
+    const { page, pageSize, skip, take } = parsePagination(request);
+    const univIds = getScopedUniversityIds(request.user!);
+    const where = {
+      is_deleted: false,
+      ...(univIds !== null ? { university_id: { in: Array.from(univIds) } } : {}),
+    };
+    const [count, rows] = await Promise.all([
+      prisma.periodTemplate.count({ where }),
+      prisma.periodTemplate.findMany({ where, orderBy: { period_number: "asc" }, skip, take }),
+    ]);
+    return buildPaginatedResponse({
+      count,
+      results: rows.map((p) => ({
+        id: p.id,
+        university: p.university_id,
+        name: p.name,
+        period_number: p.period_number,
+        start_time: p.start_time,
+        end_time: p.end_time,
+        is_break: p.is_break,
+        is_active: p.is_active,
+      })),
+      page,
+      pageSize,
+      request,
+    });
+  });
+
+  app.post("/period-templates/", { preHandler: [requireUniversityAdmin] }, async (request, reply) => {
+    const body = periodCreateSchema.parse(request.body);
+    const start = normalizeTime(body.start_time);
+    const end = normalizeTime(body.end_time);
+    if (end <= start) throw new ValidationError({ end_time: "End time must be after start time." });
+    const univIds = getScopedUniversityIds(request.user!);
+    if (univIds !== null && !univIds.has(body.university)) {
+      throw new PermissionDeniedError("Cannot create period template for another university.");
+    }
+    const obj = await prisma.periodTemplate.create({
+      data: {
+        university_id: body.university,
+        name: body.name.trim(),
+        period_number: body.period_number,
+        start_time: start,
+        end_time: end,
+        is_break: body.is_break,
+        is_active: body.is_active,
+      },
+    });
+    return reply.status(201).send({
+      id: obj.id,
+      university: obj.university_id,
+      name: obj.name,
+      period_number: obj.period_number,
+      start_time: obj.start_time,
+      end_time: obj.end_time,
+      is_break: obj.is_break,
+      is_active: obj.is_active,
+    });
+  });
+
+  // ---- Timetable Versions ----
+  app.get("/versions/", { preHandler: [requireTeachingStaffOrAbove] }, async (request) => {
+    const { page, pageSize, skip, take } = parsePagination(request);
+    const q = request.query as { class_section?: string };
+    const roles = getUserRoles(request.user!);
+    let where: Record<string, unknown> = {};
+
+    if (roles.size === 1 && roles.has(RoleChoices.TEACHING_STAFF)) {
+      where = {
+        status: "PUBLISHED",
+        class_section: {
+          staff_assignments: {
+            some: {
+              staff: { user_id: request.user!.id },
+              is_active: true,
+              is_deleted: false,
+            },
+          },
+        },
+      };
+    } else {
+      const univIds = getScopedUniversityIds(request.user!);
+      const deptIds = getScopedDepartmentIds(request.user!);
+      if (univIds !== null || deptIds !== null) {
+        where.class_section = {
+          course: {
+            ...(deptIds !== null ? { department_id: { in: Array.from(deptIds) } } : {}),
+            ...(univIds !== null ? { department: { university_id: { in: Array.from(univIds) } } } : {}),
+          },
+        };
+      }
+      if (q.class_section) where.class_section_id = q.class_section;
+    }
+
+    const [count, rows] = await Promise.all([
+      prisma.timetableVersion.count({ where }),
+      prisma.timetableVersion.findMany({
+        where,
+        include: versionInclude,
+        orderBy: { version_number: "desc" },
+        skip,
+        take,
+      }),
+    ]);
+
+    return buildPaginatedResponse({
+      count,
+      results: rows.map(serializeVersion),
+      page,
+      pageSize,
+      request,
+    });
+  });
+
+  app.post("/versions/", { preHandler: [requireDepartmentAdminOrAbove] }, async (request, reply) => {
+    const body = versionCreateSchema.parse(request.body);
+    const cls = await prisma.classSection.findFirst({
+      where: { id: body.class_section, is_deleted: false },
+      include: { course: { include: { department: true } } },
+    });
+    if (!cls) throw new NotFoundError("Class section not found.");
+    const univIds = getScopedUniversityIds(request.user!);
+    if (univIds !== null && !univIds.has(cls.course.department.university_id)) {
+      throw new PermissionDeniedError("Cannot create timetable for another university.");
+    }
+    const deptIds = getScopedDepartmentIds(request.user!);
+    if (deptIds !== null && !deptIds.has(cls.course.department_id)) {
+      throw new PermissionDeniedError("Cannot create timetable for another department's class.");
+    }
+
+    const created = await prisma.$transaction(async (tx) => {
+      const agg = await tx.timetableVersion.aggregate({
+        where: { class_section_id: cls.id },
+        _max: { version_number: true },
+      });
+      const nextNum = (agg._max.version_number ?? 0) + 1;
+      return tx.timetableVersion.create({
+        data: {
+          class_section_id: cls.id,
+          version_number: nextNum,
+          status: "DRAFT",
+          is_saturday_custom: body.is_saturday_custom,
+          notes: body.notes,
+        },
+        include: versionInclude,
+      });
+    });
+
+    return reply.status(201).send(serializeVersion(created));
+  });
+
+  app.get("/versions/:pk/preview/", { preHandler: [requireTeachingStaffOrAbove] }, async (request) => {
+    const { pk } = request.params as { pk: string };
+    const v = await prisma.timetableVersion.findUnique({ where: { id: pk }, include: versionInclude });
+    if (!v) throw new NotFoundError("Timetable version not found.");
+    return serializeVersion(v);
+  });
+
+  app.post("/versions/:pk/publish/", { preHandler: [requireDepartmentAdminOrAbove] }, async (request) => {
+    const { pk } = request.params as { pk: string };
+    const v = await prisma.timetableVersion.findUnique({
+      where: { id: pk },
+      include: { class_section: { include: { course: { include: { department: true } } } } },
+    });
+    if (!v) throw new NotFoundError("Timetable version not found.");
+    const univIds = getScopedUniversityIds(request.user!);
+    if (univIds !== null && !univIds.has(v.class_section.course.department.university_id)) {
+      throw new PermissionDeniedError("Cannot publish timetable outside your university.");
+    }
+    const deptIds = getScopedDepartmentIds(request.user!);
+    if (deptIds !== null && !deptIds.has(v.class_section.course.department_id)) {
+      throw new PermissionDeniedError("Cannot publish timetable outside your department.");
+    }
+    await publishTimetableVersion({ versionId: v.id, actorId: request.user!.id, request });
+    const full = await prisma.timetableVersion.findUniqueOrThrow({
+      where: { id: v.id },
+      include: versionInclude,
+    });
+    return serializeVersion(full);
+  });
+
+  app.post(
+    "/versions/:pk/clone-draft/",
+    { preHandler: [requireDepartmentAdminOrAbove] },
+    async (request, reply) => {
+      const { pk } = request.params as { pk: string };
+      const source = await prisma.timetableVersion.findUnique({
+        where: { id: pk },
+        include: {
+          class_section: { include: { course: { include: { department: true } } } },
+          sessions: true,
+        },
+      });
+      if (!source) throw new NotFoundError("Timetable version not found.");
+      const univIds = getScopedUniversityIds(request.user!);
+      if (univIds !== null && !univIds.has(source.class_section.course.department.university_id)) {
+        throw new PermissionDeniedError("Cannot clone timetable outside your university.");
+      }
+      const deptIds = getScopedDepartmentIds(request.user!);
+      if (deptIds !== null && !deptIds.has(source.class_section.course.department_id)) {
+        throw new PermissionDeniedError("Cannot clone timetable outside your department.");
+      }
+
+      const cloned = await prisma.$transaction(async (tx) => {
+        const agg = await tx.timetableVersion.aggregate({
+          where: { class_section_id: source.class_section_id },
+          _max: { version_number: true },
+        });
+        const newVer = await tx.timetableVersion.create({
+          data: {
+            class_section_id: source.class_section_id,
+            version_number: (agg._max.version_number ?? 0) + 1,
+            status: "DRAFT",
+            is_saturday_custom: source.is_saturday_custom,
+            notes: `Cloned from v${source.version_number}`,
+          },
+        });
+        if (source.sessions.length) {
+          await tx.timetableSession.createMany({
+            data: source.sessions.map((s) => ({
+              timetable_version_id: newVer.id,
+              day_of_week: s.day_of_week,
+              period_number: s.period_number,
+              start_time: s.start_time,
+              end_time: s.end_time,
+              subject_id: s.subject_id,
+              staff_id: s.staff_id,
+              room_code: s.room_code,
+              is_break: s.is_break,
+            })),
+          });
+        }
+        return tx.timetableVersion.findUniqueOrThrow({
+          where: { id: newVer.id },
+          include: versionInclude,
+        });
+      });
+
+      return reply.status(201).send(serializeVersion(cloned));
+    }
+  );
+
+  // ---- Timetable Sessions ----
+  app.get("/sessions/", { preHandler: [requireTeachingStaffOrAbove] }, async (request) => {
+    const { page, pageSize, skip, take } = parsePagination(request);
+    const q = request.query as { timetable_version?: string };
+    const roles = getUserRoles(request.user!);
+    let where: Record<string, unknown> = {};
+
+    if (roles.size === 1 && roles.has(RoleChoices.TEACHING_STAFF)) {
+      where = {
+        timetable_version: { status: "PUBLISHED" },
+        staff: { user_id: request.user!.id },
+      };
+    } else {
+      const univIds = getScopedUniversityIds(request.user!);
+      const deptIds = getScopedDepartmentIds(request.user!);
+      if (univIds !== null || deptIds !== null) {
+        where.timetable_version = {
+          class_section: {
+            course: {
+              ...(deptIds !== null ? { department_id: { in: Array.from(deptIds) } } : {}),
+              ...(univIds !== null ? { department: { university_id: { in: Array.from(univIds) } } } : {}),
+            },
+          },
+        };
+      }
+      if (q.timetable_version) where.timetable_version_id = q.timetable_version;
+    }
+
+    const [count, rows] = await Promise.all([
+      prisma.timetableSession.count({ where }),
+      prisma.timetableSession.findMany({
+        where,
+        include: sessionInclude,
+        orderBy: [{ day_of_week: "asc" }, { period_number: "asc" }],
+        skip,
+        take,
+      }),
+    ]);
+
+    return buildPaginatedResponse({
+      count,
+      results: rows.map(serializeTimetableSession),
+      page,
+      pageSize,
+      request,
+    });
+  });
+
+  app.post("/sessions/", { preHandler: [requireDepartmentAdminOrAbove] }, async (request, reply) => {
+    const body = sessionCreateSchema.parse(request.body);
+    const version = await prisma.timetableVersion.findUnique({
+      where: { id: body.timetable_version },
+      include: { class_section: { include: { course: { include: { department: true } } } } },
+    });
+    if (!version) throw new NotFoundError("Timetable version not found.");
+    if (version.status !== "DRAFT") {
+      throw new ValidationError(
+        "Cannot modify sessions on a PUBLISHED or ARCHIVED timetable version. Clone to a new draft first."
+      );
+    }
+
+    const univIds = getScopedUniversityIds(request.user!);
+    if (univIds !== null && !univIds.has(version.class_section.course.department.university_id)) {
+      throw new PermissionDeniedError("Cannot edit timetable sessions outside your university.");
+    }
+    const deptIds = getScopedDepartmentIds(request.user!);
+    if (deptIds !== null && !deptIds.has(version.class_section.course.department_id)) {
+      throw new PermissionDeniedError("Cannot edit timetable sessions outside your department.");
+    }
+
+    const start = normalizeTime(body.start_time);
+    const end = normalizeTime(body.end_time);
+
+    await validateTimetableSessionConflicts({
+      versionId: version.id,
+      dayOfWeek: body.day_of_week,
+      periodNumber: body.period_number,
+      startTime: start,
+      endTime: end,
+      subjectId: body.subject ?? null,
+      staffId: body.staff ?? null,
+      roomCode: body.room_code,
+      isBreak: body.is_break,
+    });
+
+    const created = await prisma.timetableSession.create({
+      data: {
+        timetable_version_id: version.id,
+        day_of_week: body.day_of_week,
+        period_number: body.period_number,
+        start_time: start,
+        end_time: end,
+        subject_id: body.subject ?? null,
+        staff_id: body.staff ?? null,
+        room_code: body.room_code,
+        is_break: body.is_break,
+      },
+      include: sessionInclude,
+    });
+    return reply.status(201).send(serializeTimetableSession(created));
+  });
+
+  app.delete("/sessions/:pk/", { preHandler: [requireDepartmentAdminOrAbove] }, async (request, reply) => {
+    const { pk } = request.params as { pk: string };
+    const existing = await prisma.timetableSession.findUnique({
+      where: { id: pk },
+      include: {
+        timetable_version: {
+          include: { class_section: { include: { course: { include: { department: true } } } } },
+        },
+      },
+    });
+    if (!existing) throw new NotFoundError("Timetable session not found.");
+    const univIds = getScopedUniversityIds(request.user!);
+    if (
+      univIds !== null &&
+      !univIds.has(existing.timetable_version.class_section.course.department.university_id)
+    ) {
+      throw new PermissionDeniedError("Cannot delete sessions outside your university.");
+    }
+    const deptIds = getScopedDepartmentIds(request.user!);
+    if (
+      deptIds !== null &&
+      !deptIds.has(existing.timetable_version.class_section.course.department_id)
+    ) {
+      throw new PermissionDeniedError("Cannot delete sessions outside your department.");
+    }
+    if (existing.timetable_version.status !== "DRAFT") {
+      throw new ValidationError(
+        "Cannot delete sessions from a PUBLISHED or ARCHIVED timetable version."
+      );
+    }
+    await prisma.timetableSession.delete({ where: { id: existing.id } });
+    return reply.status(204).send();
+  });
+
+  // ---- Saturday Overrides ----
+  app.get("/saturday-overrides/", { preHandler: [requireTeachingStaffOrAbove] }, async (request) => {
+    const { page, pageSize, skip, take } = parsePagination(request);
+    const univIds = getScopedUniversityIds(request.user!);
+    const where = univIds !== null ? { university_id: { in: Array.from(univIds) } } : {};
+    const [count, rows] = await Promise.all([
+      prisma.saturdayOverride.count({ where }),
+      prisma.saturdayOverride.findMany({ where, orderBy: { academic_date: "desc" }, skip, take }),
+    ]);
+    return buildPaginatedResponse({
+      count,
+      results: rows.map((o) => ({
+        id: o.id,
+        university: o.university_id,
+        academic_date: o.academic_date,
+        class_section: o.class_section_id,
+        mode: o.mode,
+        follow_weekday: o.follow_weekday,
+        custom_timetable_version: o.custom_timetable_version_id,
+        reason: o.reason,
+        created_at: o.created_at.toISOString(),
+      })),
+      page,
+      pageSize,
+      request,
+    });
+  });
+
+  app.post(
+    "/saturday-overrides/",
+    { preHandler: [requireDepartmentAdminOrAbove] },
+    async (request, reply) => {
+      const body = overrideCreateSchema.parse(request.body);
+      const univIds = getScopedUniversityIds(request.user!);
+      if (univIds !== null && !univIds.has(body.university)) {
+        throw new PermissionDeniedError("Cannot configure Saturday overrides for another university.");
+      }
+      const deptIds = getScopedDepartmentIds(request.user!);
+      if (deptIds !== null) {
+        if (!body.class_section) {
+          throw new PermissionDeniedError(
+            "Department Admin can only configure Saturday overrides for their own department classes."
+          );
+        }
+        const cls = await prisma.classSection.findFirst({
+          where: { id: body.class_section },
+          include: { course: true },
+        });
+        if (!cls || !deptIds.has(cls.course.department_id)) {
+          throw new PermissionDeniedError(
+            "Department Admin can only configure Saturday overrides for their own department classes."
+          );
+        }
+      }
+
+      if (body.mode === "FOLLOW_WEEKDAY" || body.mode === "CUSTOM_VERSION") {
+        if (getCalendarWeekday(body.academic_date) !== 5) {
+          throw new ValidationError({ academic_date: "Selected date must be a Saturday." });
+        }
+      }
+      if (body.mode === "FOLLOW_WEEKDAY" && body.follow_weekday == null) {
+        throw new ValidationError({
+          follow_weekday: "follow_weekday (0-4) is required for FOLLOW_WEEKDAY mode.",
+        });
+      }
+      if (body.mode === "CUSTOM_VERSION") {
+        if (!body.custom_timetable_version) {
+          throw new ValidationError({
+            custom_timetable_version: "A PUBLISHED custom timetable version is required.",
+          });
+        }
+        const ver = await prisma.timetableVersion.findUnique({
+          where: { id: body.custom_timetable_version },
+        });
+        if (!ver || ver.status !== "PUBLISHED") {
+          throw new ValidationError({
+            custom_timetable_version: "A PUBLISHED custom timetable version is required.",
+          });
+        }
+      }
+
+      const obj = await prisma.saturdayOverride.create({
+        data: {
+          university_id: body.university,
+          academic_date: body.academic_date,
+          class_section_id: body.class_section ?? null,
+          mode: body.mode,
+          follow_weekday: body.follow_weekday ?? null,
+          custom_timetable_version_id: body.custom_timetable_version ?? null,
+          reason: body.reason,
+          created_by_id: request.user!.id,
+        },
+      });
+      return reply.status(201).send({
+        id: obj.id,
+        university: obj.university_id,
+        academic_date: obj.academic_date,
+        class_section: obj.class_section_id,
+        mode: obj.mode,
+        follow_weekday: obj.follow_weekday,
+        custom_timetable_version: obj.custom_timetable_version_id,
+        reason: obj.reason,
+        created_at: obj.created_at.toISOString(),
+      });
+    }
+  );
+
+  // ---- My Personal Schedule ----
+  app.get("/my-schedule/", { preHandler: [requireTeachingStaffOrAbove] }, async (request) => {
+    const today = getUniversityToday();
+    const univIds = getScopedUniversityIds(request.user!);
+
+    const [sessions, overrides, subApprovals] = await Promise.all([
+      prisma.timetableSession.findMany({
+        where: {
+          timetable_version: { status: "PUBLISHED" },
+          staff: { user_id: request.user!.id },
+          is_break: false,
+        },
+        include: sessionInclude,
+        orderBy: [{ day_of_week: "asc" }, { period_number: "asc" }],
+      }),
+      prisma.saturdayOverride.findMany({
+        where: {
+          academic_date: { gte: today },
+          ...(univIds !== null ? { university_id: { in: Array.from(univIds) } } : {}),
+        },
+        orderBy: { academic_date: "asc" },
+        take: 10,
+      }),
+      prisma.substituteApproval.findMany({
+        where: {
+          approved_substitute: { user_id: request.user!.id },
+          valid_date: { gte: today },
+          is_used: false,
+        },
+        include: {
+          approved_substitute: { include: { user: { select: { full_name: true } } } },
+          timetable_session: { include: sessionInclude },
+        },
+      }),
+    ]);
+
+    return {
+      sessions: sessions.map(serializeTimetableSession),
+      saturday_overrides: overrides.map((o) => ({
+        id: o.id,
+        university: o.university_id,
+        academic_date: o.academic_date,
+        class_section: o.class_section_id,
+        mode: o.mode,
+        follow_weekday: o.follow_weekday,
+        custom_timetable_version: o.custom_timetable_version_id,
+        reason: o.reason,
+        created_at: o.created_at.toISOString(),
+      })),
+      substitute_assignments: subApprovals.map((a) => ({
+        id: a.id,
+        approved_substitute: a.approved_substitute_id,
+        approved_substitute_name: a.approved_substitute.user.full_name,
+        valid_date: a.valid_date,
+        period_number: a.period_number,
+        is_used: a.is_used,
+        expires_at: a.expires_at.toISOString(),
+        approved_at: a.approved_at.toISOString(),
+        timetable_session: serializeTimetableSession(a.timetable_session),
+      })),
+    };
+  });
+}

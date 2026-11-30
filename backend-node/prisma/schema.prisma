@@ -635,6 +635,8 @@ model AttendanceSession {
   records           StudentAttendance[]
 
   @@index([class_section_id, academic_date])
+  @@index([academic_date])
+  @@index([scheduled_staff_id])
   @@index([status])
   @@map("attendance_session")
 }
@@ -791,6 +793,7 @@ model StudentTestMark {
   correction_logs    MarkCorrectionLog[]
 
   @@unique([assessment_test_id, student_enrollment_id])
+  @@index([student_enrollment_id])
   @@index([status])
   @@map("internal_assessment_mark")
 }
@@ -837,6 +840,8 @@ model FinalizedResult {
   rule_version       RuleVersion             @relation(fields: [rule_version_id], references: [id], onDelete: Restrict)
 
   @@unique([cycle_id, student_enrollment_id])
+  @@index([cycle_id])
+  @@index([student_enrollment_id])
   @@map("internal_assessment_finalized_result")
 }
 

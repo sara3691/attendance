@@ -509,9 +509,15 @@ export async function generateReport(opts: {
       take: 20,
     });
 
+    const cyclePreviews = await Promise.all(
+      cycles.map(async (c) => ({
+        cycle: c,
+        preview: await computeBestOfTwoPreview({ cycleId: c.id }),
+      }))
+    );
+
     const rows: Array<Record<string, unknown>> = [];
-    for (const c of cycles) {
-      const preview = await computeBestOfTwoPreview({ cycleId: c.id });
+    for (const { cycle: c, preview } of cyclePreviews) {
       for (const r of preview.rows) {
         rows.push({
           class: `${c.class_section.course.code} ${c.class_section.name}`,

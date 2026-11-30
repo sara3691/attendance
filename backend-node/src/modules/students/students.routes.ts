@@ -153,7 +153,7 @@ function serializeStudent(s: StudentWithIncludes) {
 export async function studentsRoutes(app: FastifyInstance) {
   app.get("/enrollments/", { preHandler: [requireDepartmentAdminOrAbove] }, async (request) => {
     const { page, pageSize, skip, take } = parsePagination(request);
-    const q = request.query as { class_section?: string };
+    const q = request.query as { class_section?: string; status?: string };
     const univIds = getScopedUniversityIds(request.user!);
     const deptIds = getScopedDepartmentIds(request.user!);
 
@@ -164,6 +164,7 @@ export async function studentsRoutes(app: FastifyInstance) {
         ...(deptIds !== null ? { department_id: { in: Array.from(deptIds) } } : {}),
       },
       ...(q.class_section ? { class_section_id: q.class_section } : {}),
+      ...(q.status ? { status: q.status } : {}),
     };
 
     const [count, rows] = await Promise.all([

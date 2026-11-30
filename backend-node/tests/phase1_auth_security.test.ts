@@ -69,6 +69,19 @@ describe("Phase 1 & 7: Auth, Session/Cookies, Permissions, Rate Limit & Password
     });
     expect(badCsrf.statusCode).toBe(403);
 
+    // Untrusted Origin rejected even with matching CSRF token
+    const badOrigin = await app.inject({
+      method: "POST",
+      url: "/api/v1/auth/login/",
+      payload: { identifier: "univadmin", password: "StrongPassword!123" },
+      headers: {
+        cookie: `csrftoken=${client.cookies.csrftoken}`,
+        "x-csrftoken": client.cookies.csrftoken!,
+        origin: "https://evil.example",
+      },
+    });
+    expect(badOrigin.statusCode).toBe(403);
+
     // Valid login sets HttpOnly sessionid and rotated csrftoken
     const loginRes = await client.inject({
       method: "POST",
@@ -155,6 +168,23 @@ describe("Phase 1 & 7: Auth, Session/Cookies, Permissions, Rate Limit & Password
       payload: { refresh },
     });
     expect(reuse.statusCode).toBe(401);
+
+    // JWT token endpoint enforces lockout after 5 failed attempts
+    for (let i = 0; i < MAX_FAILED_LOGIN_ATTEMPTS; i++) {
+      const badTok = await app.inject({
+        method: "POST",
+        url: "/api/v1/auth/token/",
+        payload: { username: "jwtuser", password: "WrongPassword!000" },
+      });
+      expect(badTok.statusCode).toBe(401);
+    }
+    const lockedTok = await app.inject({
+      method: "POST",
+      url: "/api/v1/auth/token/",
+      payload: { username: "jwtuser", password: "StrongPassword!123" },
+    });
+    expect(lockedTok.statusCode).toBe(401);
+    expect(lockedTok.json().error.message).toMatch(/temporarily locked/i);
   });
 
   it("enforces login rate limiting", async () => {
@@ -295,5 +325,97 @@ describe("Phase 1 & 7: Auth, Session/Cookies, Permissions, Rate Limit & Password
     expect(auditRes.statusCode).toBe(200);
     const entities = auditRes.json().results.map((r: { entity_type: string }) => r.entity_type);
     expect(entities).not.toContain("SecretUnivB");
+  });
+
+  it("filters student enrollments by status query parameter", async () => {
+    const univ = await prisma.university.create({ data: { name: "Enroll Univ", code: "ENU" } });
+    const dept = await prisma.department.create({
+      data: { university_id: univ.id, name: "CS", code: "CS" },
+    });
+    const admin = await createUserWithRole({
+      email: "enadmin@enu.edu",
+      username: "enadmin",
+      full_name: "En Admin",
+      password: "StrongPassword!123",
+      role: RoleChoices.DEPARTMENT_ADMIN,
+      university_id: univ.id,
+      department_id: dept.id,
+    });
+    const ay = await prisma.academicYear.create({
+      data: {
+        university_id: univ.id,
+        name: "2025-2026",
+        start_date: "2025-07-01",
+        end_date: "2026-05-31",
+        is_current: true,
+      },
+    });
+    const sem = await prisma.semester.create({
+      data: {
+        academic_year_id: ay.id,
+        name: "Sem 1",
+        number: 1,
+        start_date: "2025-07-01",
+        end_date: "2025-12-31",
+        is_current: true,
+      },
+    });
+    const course = await prisma.course.create({
+      data: { department_id: dept.id, name: "BSc CS", code: "BSCCS" },
+    });
+    const cls = await prisma.classSection.create({
+      data: { course_id: course.id, semester_id: sem.id, name: "A" },
+    });
+    const s1 = await prisma.student.create({
+      data: {
+        university_id: univ.id,
+        department_id: dept.id,
+        registration_number: "REG001",
+        full_name: "Active Student",
+        metadata: {},
+      },
+    });
+    const s2 = await prisma.student.create({
+      data: {
+        university_id: univ.id,
+        department_id: dept.id,
+        registration_number: "REG002",
+        full_name: "Inactive Student",
+        metadata: {},
+      },
+    });
+    await prisma.studentEnrollment.createMany({
+      data: [
+        {
+          student_id: s1.id,
+          academic_year_id: ay.id,
+          semester_id: sem.id,
+          course_id: course.id,
+          class_section_id: cls.id,
+          roll_number: "01",
+          status: "ACTIVE",
+        },
+        {
+          student_id: s2.id,
+          academic_year_id: ay.id,
+          semester_id: sem.id,
+          course_id: course.id,
+          class_section_id: cls.id,
+          roll_number: "02",
+          status: "WITHDRAWN",
+        },
+      ],
+    });
+
+    const activeRes = await app.inject({
+      method: "GET",
+      url: "/api/v1/students/enrollments/?status=ACTIVE",
+      headers: authHeaderForUser(admin.id),
+    });
+    expect(activeRes.statusCode).toBe(200);
+    const activeBody = activeRes.json();
+    expect(activeBody.results).toHaveLength(1);
+    expect(activeBody.results[0].student_full_name).toBe("Active Student");
+    expect(activeBody.results[0].status).toBe("ACTIVE");
   });
 });

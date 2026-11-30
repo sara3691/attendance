@@ -57,6 +57,12 @@ export function registerAuthHooks(app: FastifyInstance): void {
     const urlPath = request.url.split("?")[0] || "/";
     if (CSRF_EXEMPT_PREFIXES.some((p) => urlPath.startsWith(p))) return;
 
+    // Validate Origin against CSRF_TRUSTED_ORIGINS when Origin header is present
+    const originHeader = request.headers.origin;
+    if (originHeader && !env.csrfTrustedOrigins.includes(originHeader)) {
+      throw new PermissionDeniedError("Origin verification failed.");
+    }
+
     // Require CSRF token for session-based browser POST/PUT/PATCH/DELETE
     const isAuthLoginOrSessionAction =
       urlPath.startsWith("/api/v1/auth/login") ||

@@ -122,29 +122,39 @@ export function serializeUserList(user: AuthenticatedUser) {
   };
 }
 
+export async function findUserByIdentifierCaseInsensitive(
+  identifier: string
+): Promise<AuthenticatedUser | null> {
+  const clean = identifier.trim();
+  if (!clean) return null;
+
+  // Fast exact lookup first
+  const exact = await prisma.user.findFirst({
+    where: { OR: [{ username: clean }, { email: clean.toLowerCase() }] },
+    include: { role_assignments: true },
+  });
+  if (exact) return exact;
+
+  // Parameterized SQL case-insensitive lookup for 1 row (no full-table scan)
+  const rows = await prisma.$queryRaw<Array<{ id: string }>>`
+    SELECT id FROM accounts_user
+    WHERE LOWER(username) = LOWER(${clean}) OR LOWER(email) = LOWER(${clean})
+    LIMIT 1
+  `;
+  const hit = rows[0];
+  if (!hit) return null;
+  return prisma.user.findUnique({
+    where: { id: hit.id },
+    include: { role_assignments: true },
+  });
+}
+
 export async function authenticateAndCreateSession(opts: {
   identifier: string;
   password: string;
   request: FastifyRequest;
 }) {
-  const ident = opts.identifier.trim().toLowerCase();
-  // Case-insensitive lookup compatible with both SQLite and PostgreSQL
-  const candidates = await prisma.user.findMany({
-    where: {
-      OR: [{ username: opts.identifier.trim() }, { email: opts.identifier.trim() }],
-    },
-    include: { role_assignments: true },
-  });
-  let candidate = candidates[0];
-  if (!candidate) {
-    // Fallback case-insensitive match if casing differed on SQLite
-    const allMatching = await prisma.user.findMany({
-      include: { role_assignments: true },
-    });
-    candidate = allMatching.find(
-      (u) => u.username.toLowerCase() === ident || u.email.toLowerCase() === ident
-    );
-  }
+  const candidate = await findUserByIdentifierCaseInsensitive(opts.identifier);
 
   if (candidate?.locked_until && candidate.locked_until.getTime() > Date.now()) {
     throw new AuthenticationError(

@@ -353,6 +353,14 @@ export async function correctAttendanceRecords(opts: {
 
     const recordsMap = new Map(locked.records.map((r) => [r.student_enrollment_id, r]));
     const changes: Array<{ student_enrollment: string; from: string; to: string }> = [];
+    const logsToCreate: Array<{
+      student_attendance_id: string;
+      previous_status: string;
+      new_status: string;
+      reason: string;
+      corrected_by_id: string;
+    }> = [];
+    const updatePayloads: Array<{ id: string; status: string; remarks: string }> = [];
 
     for (const item of opts.corrections) {
       const rec = recordsMap.get(item.student_enrollment);
@@ -363,23 +371,31 @@ export async function correctAttendanceRecords(opts: {
       }
       if (rec.status === item.status) continue;
 
-      await tx.attendanceCorrectionLog.create({
-        data: {
-          student_attendance_id: rec.id,
-          previous_status: rec.status,
-          new_status: item.status,
-          reason: cleanReason,
-          corrected_by_id: opts.actor.id,
-        },
+      logsToCreate.push({
+        student_attendance_id: rec.id,
+        previous_status: rec.status,
+        new_status: item.status,
+        reason: cleanReason,
+        corrected_by_id: opts.actor.id,
       });
-      await tx.studentAttendance.update({
-        where: { id: rec.id },
-        data: {
-          status: item.status,
-          remarks: item.remarks ?? rec.remarks,
-        },
+      updatePayloads.push({
+        id: rec.id,
+        status: item.status,
+        remarks: item.remarks ?? rec.remarks,
       });
       changes.push({ student_enrollment: item.student_enrollment, from: rec.status, to: item.status });
+    }
+
+    if (logsToCreate.length > 0) {
+      await tx.attendanceCorrectionLog.createMany({ data: logsToCreate });
+      await Promise.all(
+        updatePayloads.map((u) =>
+          tx.studentAttendance.update({
+            where: { id: u.id },
+            data: { status: u.status, remarks: u.remarks },
+          })
+        )
+      );
     }
 
     await recordAuditLog({

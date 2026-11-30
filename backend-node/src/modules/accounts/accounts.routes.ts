@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { env } from "../../config/env.js";
-import { NotFoundError, PermissionDeniedError } from "../../common/errors.js";
+import { AuthenticationError, NotFoundError, PermissionDeniedError } from "../../common/errors.js";
 import { buildPaginatedResponse, parsePagination } from "../../common/pagination.js";
 import { prisma } from "../../db/prisma.js";
 import { generateCsrfToken } from "./auth.plugin.js";
@@ -10,7 +10,10 @@ import {
   authenticateAndCreateSession,
   changeUserPassword,
   createUserWithRole,
+  findUserByIdentifierCaseInsensitive,
   issueJwtPair,
+  LOCKOUT_DURATION_MINUTES,
+  MAX_FAILED_LOGIN_ATTEMPTS,
   logoutSession,
   refreshJwtPair,
   serializeUserList,
@@ -144,15 +147,39 @@ export async function accountsRoutes(app: FastifyInstance) {
     }
   );
 
-  // Native mobile/desktop JWT endpoints
+  // Native mobile/desktop JWT endpoints (with lockout enforcement)
   app.post(
     "/token/",
     { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } },
     async (request) => {
       const body = tokenObtainSchema.parse(request.body);
-      const user = await prisma.user.findUnique({ where: { username: body.username.trim() } });
+      const user = await findUserByIdentifierCaseInsensitive(body.username);
+      if (user?.locked_until && user.locked_until.getTime() > Date.now()) {
+        throw new AuthenticationError(
+          "Account is temporarily locked due to repeated failed login attempts."
+        );
+      }
       if (!user || !user.is_active || !(await verifyPassword(user.password, body.password))) {
-        throw new PermissionDeniedError("No active account found with the given credentials.");
+        if (user) {
+          const nextAttempts = user.failed_login_attempts + 1;
+          await prisma.user.update({
+            where: { id: user.id },
+            data: {
+              failed_login_attempts: nextAttempts,
+              locked_until:
+                nextAttempts >= MAX_FAILED_LOGIN_ATTEMPTS
+                  ? new Date(Date.now() + LOCKOUT_DURATION_MINUTES * 60 * 1000)
+                  : user.locked_until,
+            },
+          });
+        }
+        throw new AuthenticationError("No active account found with the given credentials.");
+      }
+      if (user.failed_login_attempts > 0 || user.locked_until) {
+        await prisma.user.update({
+          where: { id: user.id },
+          data: { failed_login_attempts: 0, locked_until: null, last_login: new Date() },
+        });
       }
       return issueJwtPair(user.id);
     }

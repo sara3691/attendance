@@ -11,7 +11,7 @@ if (!isTestRuntime) {
 function parseList(raw: string | undefined, fallback: string): string[] {
   return (raw || fallback)
     .split(",")
-    .map((s) => s.trim())
+    .map((s) => s.trim().replace(/\/+$/, ""))
     .filter(Boolean);
 }
 

@@ -23,7 +23,7 @@ export const env = {
   isTest: nodeEnv === "test",
   port: Number(process.env.PORT || 8000),
   host: process.env.HOST || "0.0.0.0",
-  databaseUrl: process.env.DATABASE_URL || "file:./dev.db",
+  databaseUrl: process.env.POSTGRES_URL || process.env.DATABASE_URL || "file:./dev.db",
   secretKey,
   corsAllowedOrigins: parseList(
     process.env.CORS_ALLOWED_ORIGINS,

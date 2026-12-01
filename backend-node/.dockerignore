@@ -1,0 +1,10 @@
+node_modules
+dist
+private_media
+prisma/*.db
+prisma/*.db-journal
+.env
+.env.*
+!.env.example
+*.log
+coverage

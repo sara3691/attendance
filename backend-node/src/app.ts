@@ -32,6 +32,7 @@ import { universityRoutes } from "./modules/university/university.routes.js";
 export async function buildApp(opts?: { logger?: boolean; rateLimitMax?: number }): Promise<FastifyInstance> {
   const app = Fastify({
     logger: opts?.logger ?? (env.nodeEnv !== "test"),
+    trustProxy: true,
     routerOptions: { ignoreTrailingSlash: true },
     bodyLimit: 12 * 1024 * 1024,
     genReqId: (req) => {

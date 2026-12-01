@@ -1,5 +1,0 @@
--r base.txt
-pytest>=8.3,<9.0
-pytest-django>=4.9,<5.0
-pytest-cov>=5.0,<7.0
-ruff>=0.6,<1.0

@@ -1,14 +1,17 @@
 # Production Deployment, Backup & Recovery Guide
 
 ## 1. Pre-Deployment Security Checklist
-- Set `DJANGO_SETTINGS_MODULE=config.settings.prod` and `DEBUG=False`.
-- Provide a high-entropy `SECRET_KEY` (50+ random characters) via environment variables or secret manager; `prod.py` fails closed if the dev default is present.
-- Configure PostgreSQL credentials (`POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_HOST`, `POSTGRES_PORT`) on a private network (never expose port `5432` publicly).
-- Configure `ALLOWED_HOSTS`, `CORS_ALLOWED_ORIGINS`, and `CSRF_TRUSTED_ORIGINS` strictly to your HTTPS production domain(s).
-- Terminate TLS 1.3 at your reverse proxy (Caddy/Nginx/Cloud Load Balancer) so `SECURE_SSL_REDIRECT`, `SESSION_COOKIE_SECURE`, `CSRF_COOKIE_SECURE`, and `HSTS` operate over HTTPS.
-- Run dependency vulnerability checks regularly (`pip-audit` for Python, `npm audit` for Node) and Django's deployment check:
-  ```bash
-  python manage.py check --deploy --settings=config.settings.prod
+- Set `NODE_ENV=production`, `SESSION_COOKIE_SECURE=true`, and `CSRF_COOKIE_SECURE=true` behind HTTPS.
+- Provide a high-entropy `SECRET_KEY` (50+ random characters) via environment variables or secret manager; [`backend-node/src/config/env.ts`](../backend-node/src/config/env.ts) fails closed on startup in `production` if the default development secret is present.
+- Configure PostgreSQL credentials (`POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_URL` / `DATABASE_URL`) on a private network (never expose port `5432` publicly).
+- Configure `CORS_ALLOWED_ORIGINS` and `CSRF_TRUSTED_ORIGINS` strictly to your HTTPS production domain(s).
+- Terminate TLS 1.3 at your reverse proxy (Caddy/Nginx/Cloud Load Balancer) and forward `X-Forwarded-Proto` (`trustProxy: true` is enabled on Fastify) so secure cookies, HSTS, and rate-limiting client IPs operate accurately.
+- Run dependency & type checks regularly in both `backend-node/` and `frontend/`:
+  ```powershell
+  cd backend-node
+  npm audit
+  npm.cmd run typecheck
+  npm.cmd test
   ```
 
 ## 2. Data Retention & Private Storage Policy

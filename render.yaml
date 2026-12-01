@@ -1,0 +1,34 @@
+services:
+  - type: web
+    name: unipulse-backend
+    runtime: docker
+    rootDir: backend-node
+    dockerfilePath: ./Dockerfile
+    region: singapore
+    plan: free
+    healthCheckPath: /api/v1/health/live/
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "8000"
+      - key: HOST
+        value: 0.0.0.0
+      - key: UNIVERSITY_TIMEZONE
+        value: Asia/Kolkata
+      - key: PRIVATE_MEDIA_ROOT
+        value: /app/private_media
+      - key: SESSION_COOKIE_SECURE
+        value: "true"
+      - key: CSRF_COOKIE_SECURE
+        value: "true"
+      - key: SECRET_KEY
+        generateValue: true
+      - key: POSTGRES_URL
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false
+      - key: CSRF_TRUSTED_ORIGINS
+        sync: false

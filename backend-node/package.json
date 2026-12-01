@@ -7,11 +7,14 @@
     "dev": "tsx watch src/server.ts",
     "build": "tsc",
     "start": "node dist/server.js",
-    "prisma:generate": "prisma generate --schema=prisma/schema.prisma",
-    "prisma:push": "prisma db push --schema=prisma/schema.prisma",
+    "prisma:generate": "node scripts/sync-postgres-schema.mjs && prisma generate --schema=prisma/schema.postgresql.prisma",
+    "prisma:push": "prisma db push --schema=prisma/schema.postgresql.prisma",
+    "prisma:sqlite:generate": "prisma generate --schema=prisma/schema.prisma",
+    "prisma:sqlite:push": "prisma db push --schema=prisma/schema.prisma",
     "prisma:sync-pg": "node scripts/sync-postgres-schema.mjs",
     "seed:superuser": "tsx src/cli/createsuperuser.ts",
-    "test": "vitest run",
+    "seed:e2e": "tsx src/cli/seed_e2e.ts",
+    "test": "node scripts/setup-test-client.mjs && vitest run",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

@@ -8,7 +8,7 @@ async function main() {
   const username = process.env.ADMIN_USERNAME || "admin";
   const email = process.env.ADMIN_EMAIL || "admin@unipulse.edu";
   const fullName = process.env.ADMIN_FULL_NAME || "Super Admin";
-  const password = process.env.ADMIN_PASSWORD || "StrongAdminPass!123";
+  const password = process.env.ADMIN_PASSWORD || "CampusVault#2026!";
 
   const existing = await prisma.user.findFirst({ where: { username } });
   if (existing) {

@@ -1,9 +1,13 @@
 import type { FastifyInstance } from "fastify";
+import { env } from "../src/config/env.js";
 import { ensureDatabaseIndexes, prisma } from "../src/db/prisma.js";
 import { createUserWithRole, issueJwtPair } from "../src/modules/accounts/auth.service.js";
 import { RoleChoices } from "../src/modules/accounts/permissions.js";
 
 export async function resetDatabase() {
+  if (!env.databaseUrl.startsWith("file:") && process.env.ALLOW_REMOTE_TEST_RESET !== "true") {
+    throw new Error(`Refusing to run resetDatabase() against non-SQLite DB: ${env.databaseUrl}`);
+  }
   await ensureDatabaseIndexes();
   // Delete in child-to-parent order to satisfy FK RESTRICT constraints on SQLite & Postgres
   await prisma.auditLog.deleteMany();

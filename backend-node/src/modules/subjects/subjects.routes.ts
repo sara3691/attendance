@@ -1,3 +1,4 @@
+import { Decimal } from "decimal.js";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { NotFoundError, PermissionDeniedError, ValidationError } from "../../common/errors.js";
@@ -18,8 +19,8 @@ const subjectCreateSchema = z.object({
   course: z.string().uuid(),
   academic_year: z.string().uuid(),
   semester: z.string().uuid(),
-  code: z.string().min(1).max(32),
-  name: z.string().min(1).max(150),
+  code: z.string().trim().min(1).max(32),
+  name: z.string().trim().min(1).max(150),
   subject_type: z.enum(["THEORY", "PRACTICAL", "CONFIGURABLE"]).default("THEORY"),
   max_internal_marks: z.union([z.string(), z.number()]).default("25.00"),
   is_active: z.boolean().optional().default(true),
@@ -124,6 +125,18 @@ export async function subjectsRoutes(app: FastifyInstance) {
       throw new PermissionDeniedError("Cannot create subject in another department.");
     }
 
+    let parsedMaxInternal: Decimal;
+    try {
+      parsedMaxInternal = new Decimal(String(body.max_internal_marks));
+      if (!parsedMaxInternal.isFinite() || parsedMaxInternal.lt(0)) {
+        throw new Error("invalid");
+      }
+    } catch {
+      throw new ValidationError({
+        max_internal_marks: "max_internal_marks must be a non-negative finite number.",
+      });
+    }
+
     const obj = await prisma.subject.create({
       data: {
         department_id: dept.id,
@@ -133,7 +146,7 @@ export async function subjectsRoutes(app: FastifyInstance) {
         code: body.code.trim().toUpperCase(),
         name: body.name.trim(),
         subject_type: body.subject_type,
-        max_internal_marks: String(body.max_internal_marks),
+        max_internal_marks: parsedMaxInternal.toFixed(2),
         is_active: body.is_active,
       },
       include: {
@@ -175,16 +188,18 @@ export async function subjectsRoutes(app: FastifyInstance) {
     let where: Record<string, unknown> = { is_deleted: false };
 
     if (roles.size === 1 && roles.has(RoleChoices.TEACHING_STAFF)) {
-      where.staff = { user_id: request.user!.id };
+      where.staff = { user_id: request.user!.id, is_deleted: false, is_active: true };
       where.is_active = true;
     } else {
       const univIds = getScopedUniversityIds(request.user!);
       const deptIds = getScopedDepartmentIds(request.user!);
-      if (univIds !== null) {
-        where.class_section = { course: { department: { university_id: { in: Array.from(univIds) } } } };
-      }
-      if (deptIds !== null) {
-        where.class_section = { course: { department_id: { in: Array.from(deptIds) } } };
+      if (univIds !== null || deptIds !== null) {
+        where.class_section = {
+          course: {
+            ...(deptIds !== null ? { department_id: { in: Array.from(deptIds) } } : {}),
+            ...(univIds !== null ? { department: { university_id: { in: Array.from(univIds) } } } : {}),
+          },
+        };
       }
     }
     if (q.class_section) where.class_section_id = q.class_section;
@@ -234,7 +249,7 @@ export async function subjectsRoutes(app: FastifyInstance) {
     async (request, reply) => {
       const body = assignmentCreateSchema.parse(request.body);
       const [staff, cls, subject] = await Promise.all([
-        prisma.staffProfile.findFirst({ where: { id: body.staff, is_deleted: false } }),
+        prisma.staffProfile.findFirst({ where: { id: body.staff, is_deleted: false, is_active: true } }),
         prisma.classSection.findFirst({
           where: { id: body.class_section, is_deleted: false },
           include: { course: { include: { department: true } }, semester: true },

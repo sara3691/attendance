@@ -1,11 +1,11 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Calendar, CheckCircle2, Copy, Plus } from "lucide-react";
+import { Calendar, CheckCircle2, Copy, Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { listClassSections, listUniversities } from "@/features/academics/academicsApi";
+import { listClassSections, listDepartments, listUniversities } from "@/features/academics/academicsApi";
 import { useAuth } from "@/features/auth/AuthContext";
 import { listStaff } from "@/features/staff/staffApi";
 import { listSubjects } from "@/features/subjects/subjectsApi";
@@ -14,6 +14,7 @@ import {
   createSaturdayOverride,
   createTimetableSession,
   createTimetableVersion,
+  deleteSaturdayOverride,
   fetchMyPersonalSchedule,
   listSaturdayOverrides,
   listTimetableVersions,
@@ -30,9 +31,11 @@ export function TimetablePage() {
   const [viewMode, setViewMode] = useState<"personal" | "manage">(isAdmin ? "manage" : "personal");
   const [selectedClass, setSelectedClass] = useState("");
   const [selectedVersionId, setSelectedVersionId] = useState("");
+  const [isSaturdayCustomDraft, setIsSaturdayCustomDraft] = useState(false);
   const [feedback, setFeedback] = useState<{ type: "ok" | "err"; msg: string } | null>(null);
 
   const universities = useQuery({ queryKey: ["universities"], queryFn: listUniversities, enabled: isAdmin });
+  const departments = useQuery({ queryKey: ["departments"], queryFn: listDepartments, enabled: isAdmin });
   const classes = useQuery({ queryKey: ["classes"], queryFn: listClassSections, enabled: isAdmin });
   const subjects = useQuery({ queryKey: ["subjects"], queryFn: listSubjects, enabled: isAdmin });
   const staff = useQuery({ queryKey: ["staff"], queryFn: () => listStaff(), enabled: isAdmin });
@@ -63,19 +66,39 @@ export function TimetablePage() {
 
   const [satForm, setSatForm] = useState({
     university: "",
+    department: "",
+    class_section: "",
     academic_date: "",
     mode: "FOLLOW_WEEKDAY" as "FOLLOW_WEEKDAY" | "CUSTOM_VERSION" | "SPECIAL_WORKING_DAY" | "NO_CLASSES",
     follow_weekday: 0,
+    custom_timetable_version: "",
     reason: "",
   });
 
   const activeVersion = (versions.data || []).find((v) => v.id === selectedVersionId) || (versions.data || [])[0];
+  const selectedClassObj = (classes.data || []).find((c) => c.id === selectedClass);
+  const filteredSubjects = (subjects.data || []).filter(
+    (sb) =>
+      !selectedClassObj ||
+      (sb.course === selectedClassObj.course && sb.semester === selectedClassObj.semester)
+  );
+  const filteredSatDepts = (departments.data || []).filter(
+    (d) => !satForm.university || d.university === satForm.university
+  );
+  const customSatVersions = (versions.data || []).filter(
+    (v) => v.is_saturday_custom && v.status === "PUBLISHED"
+  );
 
   const createVersionMut = useMutation({
-    mutationFn: () => createTimetableVersion({ class_section: selectedClass }),
+    mutationFn: () =>
+      createTimetableVersion({
+        class_section: selectedClass,
+        is_saturday_custom: isSaturdayCustomDraft,
+      }),
     onSuccess: (v) => {
       qc.invalidateQueries({ queryKey: ["timetable-versions"] });
       setSelectedVersionId(v.id);
+      setIsSaturdayCustomDraft(false);
       setFeedback({ type: "ok", msg: `Created draft v${v.version_number}.` });
     },
     onError: (err) => setFeedback({ type: "err", msg: extractApiErrorMessage(err) }),
@@ -105,6 +128,7 @@ export function TimetablePage() {
     onSuccess: (v) => {
       qc.invalidateQueries({ queryKey: ["timetable-versions"] });
       qc.invalidateQueries({ queryKey: ["my-schedule"] });
+      qc.invalidateQueries({ queryKey: ["todays-effective-sessions"] });
       setFeedback({ type: "ok", msg: `Published timetable v${v.version_number}.` });
     },
     onError: (err) => setFeedback({ type: "err", msg: extractApiErrorMessage(err) }),
@@ -124,14 +148,35 @@ export function TimetablePage() {
     mutationFn: () =>
       createSaturdayOverride({
         university: satForm.university,
+        department: satForm.department || null,
+        class_section: satForm.class_section || null,
         academic_date: satForm.academic_date,
         mode: satForm.mode,
-        follow_weekday: satForm.mode === "FOLLOW_WEEKDAY" ? satForm.follow_weekday : null,
+        follow_weekday:
+          satForm.mode === "FOLLOW_WEEKDAY" || satForm.mode === "SPECIAL_WORKING_DAY"
+            ? satForm.follow_weekday
+            : null,
+        custom_timetable_version:
+          satForm.mode === "CUSTOM_VERSION" ? satForm.custom_timetable_version || null : null,
         reason: satForm.reason,
       }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["saturday-overrides"] });
-      setFeedback({ type: "ok", msg: "Saturday rule saved." });
+      qc.invalidateQueries({ queryKey: ["my-schedule"] });
+      qc.invalidateQueries({ queryKey: ["todays-effective-sessions"] });
+      setSatForm((f) => ({ ...f, academic_date: "", reason: "" }));
+      setFeedback({ type: "ok", msg: "Unexpected Saturday timetable rule saved." });
+    },
+    onError: (err) => setFeedback({ type: "err", msg: extractApiErrorMessage(err) }),
+  });
+
+  const deleteSatMut = useMutation({
+    mutationFn: (id: string) => deleteSaturdayOverride(id),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["saturday-overrides"] });
+      qc.invalidateQueries({ queryKey: ["my-schedule"] });
+      qc.invalidateQueries({ queryKey: ["todays-effective-sessions"] });
+      setFeedback({ type: "ok", msg: "Saturday override removed." });
     },
     onError: (err) => setFeedback({ type: "err", msg: extractApiErrorMessage(err) }),
   });
@@ -191,11 +236,26 @@ export function TimetablePage() {
           <Card>
             <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <CardTitle className="text-base">Class Timetable Versions</CardTitle>
-              <div className="flex flex-wrap gap-2">
-                <select className="h-10 rounded-md border px-3 text-sm" value={selectedClass} onChange={(e) => setSelectedClass(e.target.value)}>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  className="h-10 rounded-md border px-3 text-sm"
+                  value={selectedClass}
+                  onChange={(e) => {
+                    setSelectedClass(e.target.value);
+                    setSelectedVersionId("");
+                  }}
+                >
                   <option value="">Select class...</option>
                   {(classes.data || []).map((c) => <option key={c.id} value={c.id}>{c.course_code} {c.name} ({c.semester_name})</option>)}
                 </select>
+                <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <input
+                    type="checkbox"
+                    checked={isSaturdayCustomDraft}
+                    onChange={(e) => setIsSaturdayCustomDraft(e.target.checked)}
+                  />
+                  Custom Saturday Draft
+                </label>
                 <Button disabled={!selectedClass || createVersionMut.isPending} onClick={() => createVersionMut.mutate()}>
                   <Plus className="mr-1 h-4 w-4" /> New Draft Version
                 </Button>
@@ -249,7 +309,7 @@ export function TimetablePage() {
                         <Label>Subject</Label>
                         <select className="mt-1 h-9 w-full rounded-md border px-2 text-sm" value={sessionForm.subject} onChange={(e) => setSessionForm({ ...sessionForm, subject: e.target.value })}>
                           <option value="">Select subject...</option>
-                          {(subjects.data || []).map((sb) => <option key={sb.id} value={sb.id}>{sb.code} - {sb.name}</option>)}
+                          {filteredSubjects.map((sb) => <option key={sb.id} value={sb.id}>{sb.code} - {sb.name}</option>)}
                         </select>
                       </div>
                       <div>
@@ -289,38 +349,83 @@ export function TimetablePage() {
           </Card>
 
           <Card>
-            <CardHeader><CardTitle className="text-base">Saturday Timetable Overrides</CardTitle></CardHeader>
+            <CardHeader>
+              <CardTitle className="text-base">Unexpected Working Saturday & Weekday Timetable Overrides</CardTitle>
+              <p className="text-xs text-muted-foreground">
+                Map an unexpected working Saturday to follow any existing weekday timetable (Mon–Fri) or a Custom Saturday version.
+              </p>
+            </CardHeader>
             <CardContent className="space-y-4">
-              <div className="grid gap-3 sm:grid-cols-5 items-end">
+              <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-6 items-end">
                 <div>
                   <Label>University</Label>
-                  <select className="mt-1 h-10 w-full rounded-md border px-3 text-sm" value={satForm.university} onChange={(e) => setSatForm({ ...satForm, university: e.target.value })}>
+                  <select className="mt-1 h-10 w-full rounded-md border px-3 text-sm" value={satForm.university} onChange={(e) => setSatForm({ ...satForm, university: e.target.value, department: "" })}>
                     <option value="">Select...</option>
                     {(universities.data || []).map((u) => <option key={u.id} value={u.id}>{u.code}</option>)}
                   </select>
                 </div>
-                <div><Label>Saturday Date</Label><Input type="date" value={satForm.academic_date} onChange={(e) => setSatForm({ ...satForm, academic_date: e.target.value })} /></div>
+                <div>
+                  <Label>Department (Opt)</Label>
+                  <select className="mt-1 h-10 w-full rounded-md border px-2 text-sm" value={satForm.department} onChange={(e) => setSatForm({ ...satForm, department: e.target.value })}>
+                    <option value="">All Departments</option>
+                    {filteredSatDepts.map((d) => <option key={d.id} value={d.id}>{d.code}</option>)}
+                  </select>
+                </div>
+                <div><Label>Saturday / Working Date</Label><Input type="date" value={satForm.academic_date} onChange={(e) => setSatForm({ ...satForm, academic_date: e.target.value })} /></div>
                 <div>
                   <Label>Mode</Label>
-                  <select className="mt-1 h-10 w-full rounded-md border px-3 text-sm" value={satForm.mode} onChange={(e) => setSatForm({ ...satForm, mode: e.target.value as "FOLLOW_WEEKDAY" })}>
-                    <option value="FOLLOW_WEEKDAY">Follow Weekday</option>
+                  <select className="mt-1 h-10 w-full rounded-md border px-2 text-sm" value={satForm.mode} onChange={(e) => setSatForm({ ...satForm, mode: e.target.value as "FOLLOW_WEEKDAY" })}>
+                    <option value="FOLLOW_WEEKDAY">Follow Weekday Timetable</option>
                     <option value="SPECIAL_WORKING_DAY">Special Working Day</option>
-                    <option value="NO_CLASSES">No Classes</option>
+                    <option value="CUSTOM_VERSION">Custom Saturday Version</option>
+                    <option value="NO_CLASSES">No Classes (Holiday/Off)</option>
+                  </select>
+                </div>
+                {satForm.mode === "CUSTOM_VERSION" ? (
+                  <div>
+                    <Label>Custom Timetable Version</Label>
+                    <select className="mt-1 h-10 w-full rounded-md border px-2 text-sm" value={satForm.custom_timetable_version} onChange={(e) => setSatForm({ ...satForm, custom_timetable_version: e.target.value })}>
+                      <option value="">Select version...</option>
+                      {customSatVersions.map((v) => <option key={v.id} value={v.id}>{v.class_section_label} v{v.version_number}</option>)}
+                    </select>
+                  </div>
+                ) : (
+                  <div>
+                    <Label>Follow Weekday</Label>
+                    <select className="mt-1 h-10 w-full rounded-md border px-2 text-sm" value={satForm.follow_weekday} onChange={(e) => setSatForm({ ...satForm, follow_weekday: Number(e.target.value) })}>
+                      {WEEKDAYS.slice(0, 5).map((d, i) => <option key={d} value={i}>{d}</option>)}
+                    </select>
+                  </div>
+                )}
+                <Button disabled={!satForm.university || !satForm.academic_date || satMut.isPending} onClick={() => satMut.mutate()}>Save Saturday Rule</Button>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <Label>Class Override (Optional — leave blank for University/Dept wide)</Label>
+                  <select className="mt-1 h-10 w-full rounded-md border px-2 text-sm" value={satForm.class_section} onChange={(e) => setSatForm({ ...satForm, class_section: e.target.value })}>
+                    <option value="">All Classes in Scope</option>
+                    {(classes.data || []).map((c) => <option key={c.id} value={c.id}>{c.course_code} {c.name}</option>)}
                   </select>
                 </div>
                 <div>
-                  <Label>Follow Weekday</Label>
-                  <select className="mt-1 h-10 w-full rounded-md border px-3 text-sm" value={satForm.follow_weekday} onChange={(e) => setSatForm({ ...satForm, follow_weekday: Number(e.target.value) })}>
-                    {WEEKDAYS.slice(0, 5).map((d, i) => <option key={d} value={i}>{d}</option>)}
-                  </select>
+                  <Label>Reason / Note</Label>
+                  <Input value={satForm.reason} onChange={(e) => setSatForm({ ...satForm, reason: e.target.value })} placeholder="e.g. Make-up class following Monday timetable" />
                 </div>
-                <Button disabled={satMut.isPending} onClick={() => satMut.mutate()}>Save Saturday Rule</Button>
               </div>
               <ul className="divide-y text-sm">
                 {(satOverrides.data || []).map((o) => (
-                  <li key={o.id} className="py-1.5 flex justify-between">
-                    <span>{o.academic_date} — {o.mode}</span>
-                    <span className="text-muted-foreground">{o.follow_weekday !== null ? `Follows ${WEEKDAYS[o.follow_weekday]}` : o.reason}</span>
+                  <li key={o.id} className="py-2 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="font-medium">{o.academic_date} — {o.mode}</span>
+                      <span className="ml-2 text-xs text-muted-foreground">
+                        [{o.class_section_label || o.department_name || "University-wide"}]
+                        {o.follow_weekday !== null ? ` • Follows ${WEEKDAYS[o.follow_weekday]}` : ""}
+                        {o.reason ? ` • ${o.reason}` : ""}
+                      </span>
+                    </div>
+                    <Button size="sm" variant="ghost" disabled={deleteSatMut.isPending} onClick={() => deleteSatMut.mutate(o.id)}>
+                      <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                    </Button>
                   </li>
                 ))}
               </ul>

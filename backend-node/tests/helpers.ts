@@ -35,6 +35,7 @@ export async function resetDatabase() {
   await prisma.excelImportJob.deleteMany();
   await prisma.staffSubjectAssignment.deleteMany();
   await prisma.subject.deleteMany();
+  await prisma.studentEnrollmentRequest.deleteMany();
   await prisma.studentEnrollment.deleteMany();
   await prisma.student.deleteMany();
   await prisma.staffProfile.deleteMany();

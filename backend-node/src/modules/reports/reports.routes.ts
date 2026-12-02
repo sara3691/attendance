@@ -1,8 +1,11 @@
 import type { FastifyInstance } from "fastify";
+import { ValidationError } from "../../common/errors.js";
 import { requireTeachingStaffOrAbove } from "../accounts/permissions.js";
 import { AuditAction, recordAuditLog } from "../audit/audit.service.js";
 import { exportReportCsv, exportReportPdf, exportReportXlsx } from "./exporters.js";
 import { generateReport, getDashboardSummary } from "./reports.service.js";
+
+const VALID_EXPORT_FORMATS = new Set(["csv", "xlsx", "pdf"]);
 
 export async function reportsRoutes(app: FastifyInstance) {
   app.get("/dashboard/", { preHandler: [requireTeachingStaffOrAbove] }, async (request) => {
@@ -23,6 +26,11 @@ export async function reportsRoutes(app: FastifyInstance) {
     const q = request.query as Record<string, string | undefined>;
     const reportType = q.type || "class_attendance";
     const fmt = (q.export_format || "csv").toLowerCase();
+    if (!VALID_EXPORT_FORMATS.has(fmt)) {
+      throw new ValidationError({
+        export_format: `Unsupported export format '${fmt}'. Supported formats: csv, xlsx, pdf.`,
+      });
+    }
     const filters: Record<string, string> = {};
     for (const [k, v] of Object.entries(q)) {
       if (k !== "type" && k !== "export_format" && v) filters[k] = v;
@@ -30,8 +38,13 @@ export async function reportsRoutes(app: FastifyInstance) {
 
     const report = await generateReport({ reportType, user: request.user!, filters });
 
+    const actorUnivId =
+      request.user!.role_assignments.find((ra) => ra.is_active && ra.university_id)
+        ?.university_id ?? null;
+
     await recordAuditLog({
       actorId: request.user!.id,
+      universityId: actorUnivId,
       action: AuditAction.EXPORT,
       entityType: "Report",
       entityId: reportType,

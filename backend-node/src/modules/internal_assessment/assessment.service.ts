@@ -44,7 +44,7 @@ export async function authorizeAssessmentMarker(opts: {
   }
   const assigned = await prisma.staffSubjectAssignment.findFirst({
     where: {
-      staff: { user_id: opts.user.id },
+      staff: { user_id: opts.user.id, is_active: true, is_deleted: false },
       class_section_id: opts.cycle.class_section_id,
       subject_id: opts.cycle.subject_id,
       is_active: true,
@@ -57,6 +57,19 @@ export async function authorizeAssessmentMarker(opts: {
   );
 }
 
+function parsePositiveDecimal(raw: string | number, field: string): Decimal {
+  let dec: Decimal;
+  try {
+    dec = new Decimal(String(raw));
+  } catch {
+    throw new ValidationError({ [field]: `${field} must be a valid positive number.` });
+  }
+  if (!dec.isFinite() || dec.lte(0)) {
+    throw new ValidationError({ [field]: `${field} must be greater than zero.` });
+  }
+  return dec;
+}
+
 export async function createAssessmentCycle(opts: {
   classSectionId: string;
   subjectId: string;
@@ -66,19 +79,28 @@ export async function createAssessmentCycle(opts: {
   test1MaxMarks?: string | number;
   test2Name?: string;
   test2MaxMarks?: string | number;
+  includeModelExam?: boolean;
+  modelExamName?: string;
+  modelExamMaxMarks?: string | number;
   actorId: string;
   request?: FastifyRequest;
 }) {
   const [cls, subject, rv] = await Promise.all([
     prisma.classSection.findFirst({
       where: { id: opts.classSectionId, is_deleted: false },
-      include: { semester: true },
+      include: { semester: true, course: { include: { department: true } } },
     }),
     prisma.subject.findFirst({ where: { id: opts.subjectId, is_deleted: false } }),
-    prisma.ruleVersion.findUnique({ where: { id: opts.ruleVersionId } }),
+    prisma.ruleVersion.findUnique({
+      where: { id: opts.ruleVersionId },
+      include: { academic_rule: true },
+    }),
   ]);
   if (!cls || !subject || !rv) {
     throw new ValidationError("Class section, subject, or rule version not found.");
+  }
+  if (rv.academic_rule.university_id !== cls.course.department.university_id) {
+    throw new PermissionDeniedError("Rule version does not belong to the class section's university.");
   }
   if (subject.course_id !== cls.course_id || subject.semester_id !== cls.semester_id) {
     throw new ValidationError({
@@ -89,10 +111,21 @@ export async function createAssessmentCycle(opts: {
   const rawCfg =
     rv.config && typeof rv.config === "object" ? (rv.config as Record<string, unknown>) : {};
   const cfg = { ...defaultRuleConfig(), ...rawCfg };
-  const t1Name = opts.test1Name || String(cfg.test1_name ?? "Internal Test 1");
-  const t1Max = new Decimal(String(opts.test1MaxMarks ?? cfg.test1_max_marks ?? "50.00"));
-  const t2Name = opts.test2Name || String(cfg.test2_name ?? "Internal Test 2");
-  const t2Max = new Decimal(String(opts.test2MaxMarks ?? cfg.test2_max_marks ?? "50.00"));
+  const t1Name = (opts.test1Name || String(cfg.test1_name ?? "Internal Test 1")).trim();
+  const t1Max = parsePositiveDecimal(opts.test1MaxMarks ?? cfg.test1_max_marks ?? "50.00", "test1_max_marks");
+  const t2Name = (opts.test2Name || String(cfg.test2_name ?? "Internal Test 2")).trim();
+  const t2Max = parsePositiveDecimal(opts.test2MaxMarks ?? cfg.test2_max_marks ?? "50.00", "test2_max_marks");
+
+  const ruleModelInternalMax = new Decimal(String(cfg.model_internal_max ?? "0.00"));
+  const shouldCreateModelExam =
+    Boolean(opts.includeModelExam) || opts.modelExamMaxMarks !== undefined || ruleModelInternalMax.gt(0);
+  const modelName = (opts.modelExamName || String(cfg.model_exam_name ?? "Model Exam")).trim();
+  const modelMax = shouldCreateModelExam
+    ? parsePositiveDecimal(
+        opts.modelExamMaxMarks ?? cfg.model_exam_max_marks ?? "100.00",
+        "model_exam_max_marks"
+      )
+    : null;
 
   return prisma.$transaction(async (tx) => {
     const cycle = await tx.internalAssessmentCycle.create({
@@ -110,6 +143,7 @@ export async function createAssessmentCycle(opts: {
       data: {
         cycle_id: cycle.id,
         test_number: 1,
+        test_type: "INTERNAL",
         name: t1Name,
         max_marks: t1Max.toFixed(2),
       },
@@ -118,13 +152,30 @@ export async function createAssessmentCycle(opts: {
       data: {
         cycle_id: cycle.id,
         test_number: 2,
+        test_type: "INTERNAL",
         name: t2Name,
         max_marks: t2Max.toFixed(2),
       },
     });
+    const test3 = modelMax
+      ? await tx.assessmentTest.create({
+          data: {
+            cycle_id: cycle.id,
+            test_number: 3,
+            test_type: "MODEL",
+            name: modelName,
+            max_marks: modelMax.toFixed(2),
+          },
+        })
+      : null;
 
     const enrollments = await tx.studentEnrollment.findMany({
-      where: { class_section_id: cls.id, status: "ACTIVE", is_deleted: false },
+      where: {
+        class_section_id: cls.id,
+        status: "ACTIVE",
+        is_deleted: false,
+        student: { is_deleted: false },
+      },
       select: { id: true },
     });
     if (enrollments.length) {
@@ -132,16 +183,24 @@ export async function createAssessmentCycle(opts: {
         data: enrollments.flatMap((enr) => [
           { assessment_test_id: test1.id, student_enrollment_id: enr.id, status: "MISSING" },
           { assessment_test_id: test2.id, student_enrollment_id: enr.id, status: "MISSING" },
+          ...(test3
+            ? [{ assessment_test_id: test3.id, student_enrollment_id: enr.id, status: "MISSING" }]
+            : []),
         ]),
       });
     }
 
     await recordAuditLog({
       actorId: opts.actorId,
+      universityId: cls.course.department.university_id,
       action: AuditAction.CREATE,
       entityType: "InternalAssessmentCycle",
       entityId: cycle.id,
-      afterState: { name: cycle.name, rule_version_id: rv.id },
+      afterState: {
+        name: cycle.name,
+        rule_version_id: rv.id,
+        has_model_exam: Boolean(test3),
+      },
       request: opts.request,
       tx,
     });
@@ -175,11 +234,30 @@ export async function saveTestMarks(opts: {
     }
     await authorizeAssessmentMarker({ user: opts.user, cycle });
 
+    const validEnrollments = new Set(
+      (
+        await tx.studentEnrollment.findMany({
+          where: {
+            class_section_id: cycle.class_section_id,
+            status: { in: ["ACTIVE", "PROMOTED"] },
+            is_deleted: false,
+            student: { is_deleted: false },
+          },
+          select: { id: true },
+        })
+      ).map((e) => e.id)
+    );
+
     const testsById = new Map(cycle.tests.map((t) => [t.id, t]));
     for (const item of opts.entries) {
       const test = testsById.get(item.assessment_test);
       if (!test) {
         throw new ValidationError(`AssessmentTest ${item.assessment_test} does not belong to this cycle.`);
+      }
+      if (!validEnrollments.has(item.student_enrollment)) {
+        throw new ValidationError(
+          `Student enrollment ${item.student_enrollment} does not belong to this class section.`
+        );
       }
 
       let obtainedStr: string | null = null;
@@ -187,11 +265,16 @@ export async function saveTestMarks(opts: {
         if (item.obtained_marks === null || item.obtained_marks === undefined || item.obtained_marks === "") {
           throw new ValidationError("obtained_marks is required when status is SCORED.");
         }
-        const dec = new Decimal(String(item.obtained_marks));
+        let dec: Decimal;
+        try {
+          dec = new Decimal(String(item.obtained_marks));
+        } catch {
+          throw new ValidationError(`obtained_marks must be a valid number for ${test.name}.`);
+        }
         const maxDec = new Decimal(test.max_marks.toString());
-        if (dec.lt(0) || dec.gt(maxDec)) {
+        if (!dec.isFinite() || dec.lt(0) || dec.gt(maxDec)) {
           throw new ValidationError(
-            `obtained_marks (${dec.toString()}) must be between 0 and ${maxDec.toFixed(2)} for ${test.name}.`
+            `obtained_marks (${String(item.obtained_marks)}) must be between 0 and ${maxDec.toFixed(2)} for ${test.name}.`
           );
         }
         obtainedStr = dec.toFixed(2);
@@ -239,10 +322,25 @@ export async function correctTestMark(opts: {
   return prisma.$transaction(async (tx) => {
     const test = await tx.assessmentTest.findFirst({
       where: { id: opts.assessmentTestId, cycle_id: opts.cycleId },
+      include: {
+        cycle: {
+          include: { class_section: { include: { course: { include: { department: true } } } } },
+        },
+      },
     });
     if (!test) throw new ValidationError("AssessmentTest does not belong to this cycle.");
 
-    const mark = await tx.studentTestMark.findUnique({
+    const enr = await tx.studentEnrollment.findFirst({
+      where: {
+        id: opts.studentEnrollmentId,
+        class_section_id: test.cycle.class_section_id,
+        is_deleted: false,
+        student: { is_deleted: false },
+      },
+    });
+    if (!enr) throw new ValidationError("Student enrollment does not belong to this cycle's class.");
+
+    const existingMark = await tx.studentTestMark.findUnique({
       where: {
         assessment_test_id_student_enrollment_id: {
           assessment_test_id: test.id,
@@ -250,16 +348,21 @@ export async function correctTestMark(opts: {
         },
       },
     });
-    if (!mark) throw new ValidationError("StudentTestMark record not found.");
+    if (!existingMark) throw new ValidationError("StudentTestMark record not found.");
 
     let newMarksStr: string | null = null;
     if (opts.newStatus === "SCORED") {
       if (opts.newMarks === null || opts.newMarks === undefined || opts.newMarks === "") {
         throw new ValidationError(`new_marks must be between 0 and ${test.max_marks.toFixed(2)}.`);
       }
-      const dec = new Decimal(String(opts.newMarks));
+      let dec: Decimal;
+      try {
+        dec = new Decimal(String(opts.newMarks));
+      } catch {
+        throw new ValidationError("new_marks must be a valid number.");
+      }
       const maxDec = new Decimal(test.max_marks.toString());
-      if (dec.lt(0) || dec.gt(maxDec)) {
+      if (!dec.isFinite() || dec.lt(0) || dec.gt(maxDec)) {
         throw new ValidationError(`new_marks must be between 0 and ${maxDec.toFixed(2)}.`);
       }
       newMarksStr = dec.toFixed(2);
@@ -267,9 +370,9 @@ export async function correctTestMark(opts: {
 
     await tx.markCorrectionLog.create({
       data: {
-        student_test_mark_id: mark.id,
-        previous_status: mark.status,
-        previous_marks: mark.obtained_marks,
+        student_test_mark_id: existingMark.id,
+        previous_status: existingMark.status,
+        previous_marks: existingMark.obtained_marks,
         new_status: opts.newStatus,
         new_marks: newMarksStr,
         reason: cleanReason,
@@ -278,17 +381,36 @@ export async function correctTestMark(opts: {
     });
 
     const updated = await tx.studentTestMark.update({
-      where: { id: mark.id },
+      where: { id: existingMark.id },
       data: { status: opts.newStatus, obtained_marks: newMarksStr },
       include: { student_enrollment: { include: { student: true } } },
     });
 
+    if (test.cycle.status === "FINALIZED") {
+      const preview = await computeBestOfTwoPreview({ cycleId: test.cycle.id, db: tx });
+      if (!preview.blocking_issues.length) {
+        await upsertFinalizedResultsTx({
+          tx,
+          cycleId: test.cycle.id,
+          ruleVersionId: test.cycle.rule_version_id,
+          rows: preview.rows,
+          actorId: opts.actor.id,
+          finalizedAt: new Date(),
+        });
+      }
+    }
+
     await recordAuditLog({
       actorId: opts.actor.id,
+      universityId: test.cycle.class_section.course.department.university_id,
       action: AuditAction.UPDATE,
       entityType: "StudentTestMark",
-      entityId: mark.id,
-      afterState: { status: opts.newStatus, marks: newMarksStr },
+      entityId: existingMark.id,
+      afterState: {
+        status: opts.newStatus,
+        marks: newMarksStr,
+        synced_finalized: test.cycle.status === "FINALIZED",
+      },
       reason: cleanReason,
       request: opts.request,
       tx,
@@ -314,6 +436,9 @@ function evaluateSingleTestPercentage(
     }
     const obtained = new Decimal(mark.obtained_marks.toString());
     const maxMarks = new Decimal(test.max_marks.toString());
+    if (maxMarks.lte(0)) {
+      return { pct: null, err: `Test ${test.test_number} has invalid max_marks <= 0.` };
+    }
     return { pct: obtained.div(maxMarks).mul(100), err: null };
   }
   if (mark.status === "ABSENT") {
@@ -322,6 +447,8 @@ function evaluateSingleTestPercentage(
     return { pct: null, err: null };
   }
   if (mark.status === "EXEMPTED") {
+    const exemptedPolicy = String(cfg.exempted_policy ?? "USE_OTHER_VALID_TEST");
+    if (exemptedPolicy === "TREAT_AS_ZERO") return { pct: new Decimal(0), err: null };
     return { pct: null, err: null };
   }
   return { pct: null, err: `Unsupported mark status ${mark.status}` };
@@ -330,8 +457,10 @@ function evaluateSingleTestPercentage(
 export async function computeBestOfTwoPreview(opts: {
   cycleId: string;
   ruleVersionOverride?: RuleVersion | null;
+  db?: typeof prisma | Prisma.TransactionClient;
 }) {
-  const cycle = await prisma.internalAssessmentCycle.findUnique({
+  const db = opts.db ?? prisma;
+  const cycle = await db.internalAssessmentCycle.findUnique({
     where: { id: opts.cycleId },
     include: {
       rule_version: true,
@@ -346,23 +475,31 @@ export async function computeBestOfTwoPreview(opts: {
     rv.config && typeof rv.config === "object" ? (rv.config as Record<string, unknown>) : {};
   const cfg = { ...defaultRuleConfig(), ...rawCfg };
   const roundingMode = String(cfg.rounding_mode ?? "HALF_UP");
-  const precision = Number(cfg.rounding_precision ?? 2);
+  const precision = Math.min(4, Math.max(0, Number(cfg.rounding_precision ?? 2) || 2));
   const assessmentMax = new Decimal(String(cfg.assessment_internal_max ?? "5.00"));
+  const modelInternalMax = new Decimal(String(cfg.model_internal_max ?? "0.00"));
 
   const t1 = cycle.tests.find((t) => t.test_number === 1);
   const t2 = cycle.tests.find((t) => t.test_number === 2);
   if (!t1 || !t2) {
-    throw new ValidationError("Internal assessment cycle must have exactly 2 tests (Test 1 and Test 2).");
+    throw new ValidationError("Internal assessment cycle must have Test 1 and Test 2.");
   }
+  const tModel = cycle.tests.find((t) => t.test_type === "MODEL" || t.test_number === 3) ?? null;
 
-  const enrollments = await prisma.studentEnrollment.findMany({
-    where: { class_section_id: cycle.class_section_id, status: "ACTIVE", is_deleted: false },
+  const enrollments = await db.studentEnrollment.findMany({
+    where: {
+      class_section_id: cycle.class_section_id,
+      status: { in: ["ACTIVE", "PROMOTED"] },
+      is_deleted: false,
+      student: { is_deleted: false },
+    },
     include: { student: true },
     orderBy: [{ roll_number: "asc" }, { student: { registration_number: "asc" } }],
   });
 
   const t1Map = new Map(t1.marks.map((m) => [m.student_enrollment_id, m]));
   const t2Map = new Map(t2.marks.map((m) => [m.student_enrollment_id, m]));
+  const tModelMap = tModel ? new Map(tModel.marks.map((m) => [m.student_enrollment_id, m])) : null;
 
   const bulkAtt = await calculateBulkAttendanceMetrics({
     enrollmentIds: enrollments.map((e) => e.id),
@@ -371,6 +508,7 @@ export async function computeBestOfTwoPreview(opts: {
     departmentId: cycle.class_section.course.department_id,
     subjectId: cycle.subject_id,
     ruleVersion: rv,
+    db,
   });
 
   const rows: Array<Record<string, unknown>> = [];
@@ -379,6 +517,7 @@ export async function computeBestOfTwoPreview(opts: {
   for (const enr of enrollments) {
     const m1 = t1Map.get(enr.id);
     const m2 = t2Map.get(enr.id);
+    const mModel = tModelMap?.get(enr.id);
 
     const e1 = evaluateSingleTestPercentage(m1, t1, cfg);
     const e2 = evaluateSingleTestPercentage(m2, t2, cfg);
@@ -405,25 +544,57 @@ export async function computeBestOfTwoPreview(opts: {
       assessmentMarks = applyRounding(rawAssessment, roundingMode, precision);
     }
 
+    let pModel: Decimal | null = null;
+    let modelInternalMarks = new Decimal(0);
+    if (tModel) {
+      const eModel = evaluateSingleTestPercentage(mModel, tModel, cfg);
+      if (eModel.err) blockingIssues.push(`${enr.student.registration_number}: ${eModel.err}`);
+      if (eModel.pct !== null) {
+        pModel = applyRounding(eModel.pct, roundingMode, precision);
+        if (modelInternalMax.gt(0)) {
+          const rawModel = eModel.pct.div(100).mul(modelInternalMax);
+          modelInternalMarks = applyRounding(rawModel, roundingMode, precision);
+        }
+      }
+    }
+
     const attMetrics = bulkAtt[enr.id]!;
     const attMarks = new Decimal(attMetrics.attendance_internal_marks);
-    const totalMarks = applyRounding(attMarks.add(assessmentMarks), roundingMode, precision);
+    const totalMarks = applyRounding(
+      attMarks.add(assessmentMarks).add(modelInternalMarks),
+      roundingMode,
+      precision
+    );
 
     rows.push({
       student_enrollment: enr.id,
       registration_number: enr.student.registration_number,
       full_name: enr.student.full_name,
       test1_status: m1?.status ?? "MISSING",
-      test1_obtained: m1?.obtained_marks != null ? new Decimal(m1.obtained_marks.toString()).toFixed(2) : null,
+      test1_obtained:
+        m1?.obtained_marks != null ? new Decimal(m1.obtained_marks.toString()).toFixed(2) : null,
       test1_max: new Decimal(t1.max_marks.toString()).toFixed(2),
       test1_percentage: p1 ? p1.toFixed(precision) : null,
       test2_status: m2?.status ?? "MISSING",
-      test2_obtained: m2?.obtained_marks != null ? new Decimal(m2.obtained_marks.toString()).toFixed(2) : null,
+      test2_obtained:
+        m2?.obtained_marks != null ? new Decimal(m2.obtained_marks.toString()).toFixed(2) : null,
       test2_max: new Decimal(t2.max_marks.toString()).toFixed(2),
       test2_percentage: p2 ? p2.toFixed(precision) : null,
       selected_test_number: bestTestNum,
       best_of_two_percentage: bestPct ? bestPct.toFixed(precision) : null,
       assessment_internal_marks: assessmentMarks.toFixed(precision),
+      assessment_internal_max: assessmentMax.toFixed(2),
+      has_model_exam: Boolean(tModel),
+      model_exam_name: tModel?.name ?? null,
+      model_exam_status: tModel ? (mModel?.status ?? "MISSING") : null,
+      model_exam_obtained:
+        tModel && mModel?.obtained_marks != null
+          ? new Decimal(mModel.obtained_marks.toString()).toFixed(2)
+          : null,
+      model_exam_max: tModel ? new Decimal(tModel.max_marks.toString()).toFixed(2) : null,
+      model_exam_percentage: pModel ? pModel.toFixed(precision) : null,
+      model_internal_marks: modelInternalMarks.toFixed(precision),
+      model_internal_max: modelInternalMax.toFixed(2),
       attendance_percentage: attMetrics.attendance_percentage,
       attendance_internal_marks: attMetrics.attendance_internal_marks,
       attendance_is_eligible: attMetrics.is_eligible,
@@ -435,9 +606,57 @@ export async function computeBestOfTwoPreview(opts: {
   return {
     cycle_id: cycle.id,
     rule_version_id: rv.id,
+    has_model_exam: Boolean(tModel),
     blocking_issues: blockingIssues,
     rows,
   };
+}
+
+async function upsertFinalizedResultsTx(opts: {
+  tx: Prisma.TransactionClient;
+  cycleId: string;
+  ruleVersionId: string;
+  rows: Array<Record<string, unknown>>;
+  actorId: string;
+  finalizedAt: Date;
+}) {
+  const saved = [];
+  for (const row of opts.rows) {
+    const enrId = String(row.student_enrollment);
+    const payload = {
+      rule_version_id: opts.ruleVersionId,
+      attendance_percentage: row.attendance_percentage as string | null,
+      attendance_internal_marks: String(row.attendance_internal_marks),
+      test1_percentage: row.test1_percentage as string | null,
+      test2_percentage: row.test2_percentage as string | null,
+      best_of_two_percentage: row.best_of_two_percentage as string | null,
+      selected_test_number: row.selected_test_number as number | null,
+      assessment_internal_marks: String(row.assessment_internal_marks),
+      model_exam_percentage: (row.model_exam_percentage as string | null) ?? null,
+      model_internal_marks: String(row.model_internal_marks ?? "0.00"),
+      total_internal_marks: String(row.total_internal_marks),
+      calculation_snapshot: row as Prisma.InputJsonValue,
+      finalized_by_id: opts.actorId,
+      finalized_at: opts.finalizedAt,
+    };
+    const res = await opts.tx.finalizedResult.upsert({
+      where: {
+        cycle_id_student_enrollment_id: {
+          cycle_id: opts.cycleId,
+          student_enrollment_id: enrId,
+        },
+      },
+      update: payload,
+      create: {
+        cycle_id: opts.cycleId,
+        student_enrollment_id: enrId,
+        ...payload,
+      },
+      include: { student_enrollment: { include: { student: true } } },
+    });
+    saved.push(res);
+  }
+  return saved;
 }
 
 export async function finalizeAssessmentCycle(opts: {
@@ -445,7 +664,10 @@ export async function finalizeAssessmentCycle(opts: {
   actorId: string;
   request?: FastifyRequest;
 }) {
-  const existing = await prisma.internalAssessmentCycle.findUnique({ where: { id: opts.cycleId } });
+  const existing = await prisma.internalAssessmentCycle.findUnique({
+    where: { id: opts.cycleId },
+    include: { class_section: { include: { course: { include: { department: true } } } } },
+  });
   if (!existing) throw new ValidationError("Assessment cycle not found.");
   if (existing.status === "FINALIZED") {
     throw new ValidationError("Assessment cycle is already FINALIZED.");
@@ -461,50 +683,14 @@ export async function finalizeAssessmentCycle(opts: {
 
   const now = new Date();
   return prisma.$transaction(async (tx) => {
-    const saved = [];
-    for (const row of preview.rows) {
-      const enrId = String(row.student_enrollment);
-      const res = await tx.finalizedResult.upsert({
-        where: {
-          cycle_id_student_enrollment_id: {
-            cycle_id: existing.id,
-            student_enrollment_id: enrId,
-          },
-        },
-        update: {
-          rule_version_id: existing.rule_version_id,
-          attendance_percentage: row.attendance_percentage as string | null,
-          attendance_internal_marks: String(row.attendance_internal_marks),
-          test1_percentage: row.test1_percentage as string | null,
-          test2_percentage: row.test2_percentage as string | null,
-          best_of_two_percentage: row.best_of_two_percentage as string | null,
-          selected_test_number: row.selected_test_number as number | null,
-          assessment_internal_marks: String(row.assessment_internal_marks),
-          total_internal_marks: String(row.total_internal_marks),
-          calculation_snapshot: row as Prisma.InputJsonValue,
-          finalized_by_id: opts.actorId,
-          finalized_at: now,
-        },
-        create: {
-          cycle_id: existing.id,
-          student_enrollment_id: enrId,
-          rule_version_id: existing.rule_version_id,
-          attendance_percentage: row.attendance_percentage as string | null,
-          attendance_internal_marks: String(row.attendance_internal_marks),
-          test1_percentage: row.test1_percentage as string | null,
-          test2_percentage: row.test2_percentage as string | null,
-          best_of_two_percentage: row.best_of_two_percentage as string | null,
-          selected_test_number: row.selected_test_number as number | null,
-          assessment_internal_marks: String(row.assessment_internal_marks),
-          total_internal_marks: String(row.total_internal_marks),
-          calculation_snapshot: row as Prisma.InputJsonValue,
-          finalized_by_id: opts.actorId,
-          finalized_at: now,
-        },
-        include: { student_enrollment: { include: { student: true } } },
-      });
-      saved.push(res);
-    }
+    const saved = await upsertFinalizedResultsTx({
+      tx,
+      cycleId: existing.id,
+      ruleVersionId: existing.rule_version_id,
+      rows: preview.rows,
+      actorId: opts.actorId,
+      finalizedAt: now,
+    });
 
     await tx.internalAssessmentCycle.update({
       where: { id: existing.id },
@@ -513,6 +699,7 @@ export async function finalizeAssessmentCycle(opts: {
 
     await recordAuditLog({
       actorId: opts.actorId,
+      universityId: existing.class_section.course.department.university_id,
       action: AuditAction.FINALIZE,
       entityType: "InternalAssessmentCycle",
       entityId: existing.id,
@@ -536,16 +723,35 @@ export async function recalculateFinalizedCycle(opts: {
     throw new ValidationError({ reason: "Mandatory reason is required for authorized recalculation." });
   }
   const [existing, targetRv] = await Promise.all([
-    prisma.internalAssessmentCycle.findUnique({ where: { id: opts.cycleId } }),
-    prisma.ruleVersion.findUnique({ where: { id: opts.targetRuleVersionId } }),
+    prisma.internalAssessmentCycle.findUnique({
+      where: { id: opts.cycleId },
+      include: { class_section: { include: { course: { include: { department: true } } } } },
+    }),
+    prisma.ruleVersion.findUnique({
+      where: { id: opts.targetRuleVersionId },
+      include: { academic_rule: true },
+    }),
   ]);
   if (!existing || !targetRv) throw new ValidationError("Cycle or RuleVersion not found.");
+  if (existing.status !== "FINALIZED") {
+    throw new ValidationError("Only FINALIZED assessment cycles can be recalculated.");
+  }
+  const cycleUnivId = existing.class_section.course.department.university_id;
+  if (targetRv.academic_rule.university_id !== cycleUnivId) {
+    throw new PermissionDeniedError("Target rule version does not belong to this university.");
+  }
   const prevRuleId = existing.rule_version_id;
 
   const preview = await computeBestOfTwoPreview({
     cycleId: existing.id,
     ruleVersionOverride: targetRv,
   });
+  if (preview.blocking_issues.length) {
+    throw new ValidationError({
+      blocking_issues: preview.blocking_issues.slice(0, 10),
+      detail: "Cannot recalculate cycle with incomplete or invalid test marks.",
+    });
+  }
   const now = new Date();
 
   return prisma.$transaction(async (tx) => {
@@ -554,53 +760,18 @@ export async function recalculateFinalizedCycle(opts: {
       data: { rule_version_id: targetRv.id },
     });
 
-    const updated = [];
-    for (const row of preview.rows) {
-      const enrId = String(row.student_enrollment);
-      const res = await tx.finalizedResult.upsert({
-        where: {
-          cycle_id_student_enrollment_id: {
-            cycle_id: existing.id,
-            student_enrollment_id: enrId,
-          },
-        },
-        update: {
-          rule_version_id: targetRv.id,
-          attendance_percentage: row.attendance_percentage as string | null,
-          attendance_internal_marks: String(row.attendance_internal_marks),
-          test1_percentage: row.test1_percentage as string | null,
-          test2_percentage: row.test2_percentage as string | null,
-          best_of_two_percentage: row.best_of_two_percentage as string | null,
-          selected_test_number: row.selected_test_number as number | null,
-          assessment_internal_marks: String(row.assessment_internal_marks),
-          total_internal_marks: String(row.total_internal_marks),
-          calculation_snapshot: row as Prisma.InputJsonValue,
-          finalized_by_id: opts.actorId,
-          finalized_at: now,
-        },
-        create: {
-          cycle_id: existing.id,
-          student_enrollment_id: enrId,
-          rule_version_id: targetRv.id,
-          attendance_percentage: row.attendance_percentage as string | null,
-          attendance_internal_marks: String(row.attendance_internal_marks),
-          test1_percentage: row.test1_percentage as string | null,
-          test2_percentage: row.test2_percentage as string | null,
-          best_of_two_percentage: row.best_of_two_percentage as string | null,
-          selected_test_number: row.selected_test_number as number | null,
-          assessment_internal_marks: String(row.assessment_internal_marks),
-          total_internal_marks: String(row.total_internal_marks),
-          calculation_snapshot: row as Prisma.InputJsonValue,
-          finalized_by_id: opts.actorId,
-          finalized_at: now,
-        },
-        include: { student_enrollment: { include: { student: true } } },
-      });
-      updated.push(res);
-    }
+    const updated = await upsertFinalizedResultsTx({
+      tx,
+      cycleId: existing.id,
+      ruleVersionId: targetRv.id,
+      rows: preview.rows,
+      actorId: opts.actorId,
+      finalizedAt: now,
+    });
 
     await recordAuditLog({
       actorId: opts.actorId,
+      universityId: cycleUnivId,
       action: AuditAction.RECALCULATE,
       entityType: "InternalAssessmentCycle",
       entityId: existing.id,

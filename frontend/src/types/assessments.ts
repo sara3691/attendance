@@ -10,8 +10,11 @@ export interface RuleConfig {
   test2_name: string;
   test2_max_marks: string;
   assessment_internal_max: string;
-  absent_policy: "TREAT_AS_ZERO" | "EXCLUDE_TEST";
-  exempted_policy: "USE_OTHER_VALID_TEST" | "EXCLUDE_FROM_ASSESSMENT";
+  model_exam_name: string;
+  model_exam_max_marks: string;
+  model_internal_max: string;
+  absent_policy: "TREAT_AS_ZERO" | "EXCLUDE";
+  exempted_policy: "USE_OTHER_VALID_TEST" | "TREAT_AS_ZERO" | "EXCLUDE";
   rounding_mode: "HALF_UP" | "CEILING" | "FLOOR" | "NONE";
   rounding_precision: number;
 }
@@ -37,7 +40,8 @@ export interface AcademicRule {
 
 export interface AssessmentTest {
   id: string;
-  test_number: 1 | 2;
+  test_number: number;
+  test_type?: "INTERNAL" | "MODEL";
   name: string;
   max_marks: string;
   conducted_date: string | null;
@@ -82,11 +86,39 @@ export interface BestOfTwoPreviewRow {
   test2_obtained: string | null;
   test2_max: string;
   test2_percentage: string | null;
-  selected_test_number: 1 | 2 | null;
+  selected_test_number: number | null;
   best_of_two_percentage: string | null;
   assessment_internal_marks: string;
+  assessment_internal_max?: string;
+  has_model_exam?: boolean;
+  model_exam_name?: string | null;
+  model_exam_status?: TestMarkStatusType | null;
+  model_exam_obtained?: string | null;
+  model_exam_max?: string | null;
+  model_exam_percentage?: string | null;
+  model_internal_marks?: string;
+  model_internal_max?: string;
   attendance_percentage: string | null;
   attendance_internal_marks: string;
   attendance_is_eligible: boolean | null;
   total_internal_marks: string;
+}
+
+export interface FinalizedResultRow {
+  id: string;
+  student_enrollment: string;
+  registration_number: string;
+  full_name: string;
+  rule_version: string;
+  attendance_percentage: string | null;
+  attendance_internal_marks: string;
+  test1_percentage: string | null;
+  test2_percentage: string | null;
+  best_of_two_percentage: string | null;
+  selected_test_number: number | null;
+  assessment_internal_marks: string;
+  model_exam_percentage: string | null;
+  model_internal_marks: string;
+  total_internal_marks: string;
+  finalized_at: string;
 }

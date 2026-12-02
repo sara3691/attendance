@@ -12,11 +12,17 @@ export async function auditRoutes(app: FastifyInstance) {
     const where = {
       ...(univIds !== null
         ? {
-            actor: {
-              role_assignments: {
-                some: { university_id: { in: Array.from(univIds) } },
+            OR: [
+              { university_id: { in: Array.from(univIds) } },
+              {
+                university_id: null,
+                actor: {
+                  role_assignments: {
+                    some: { is_active: true, university_id: { in: Array.from(univIds) } },
+                  },
+                },
               },
-            },
+            ],
           }
         : {}),
       ...(q.action ? { action: q.action } : {}),

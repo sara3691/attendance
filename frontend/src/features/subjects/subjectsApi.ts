@@ -3,7 +3,9 @@ import type { PaginatedResponse } from "@/types/academics";
 import type { StaffSubjectAssignment, Subject } from "@/types/timetable";
 
 export async function listSubjects() {
-  const { data } = await apiClient.get<PaginatedResponse<Subject>>("/subjects/");
+  const { data } = await apiClient.get<PaginatedResponse<Subject>>("/subjects/", {
+    params: { page_size: 200 },
+  });
   return data.results;
 }
 
@@ -24,7 +26,7 @@ export async function createSubject(payload: {
 export async function listStaffAssignments(classSectionId?: string) {
   const { data } = await apiClient.get<PaginatedResponse<StaffSubjectAssignment>>(
     "/staff-assignments/",
-    { params: classSectionId ? { class_section: classSectionId } : undefined }
+    { params: { page_size: 200, ...(classSectionId ? { class_section: classSectionId } : {}) } }
   );
   return data.results;
 }

@@ -4,7 +4,7 @@ import { buildApp } from "../src/app.js";
 import { prisma } from "../src/db/prisma.js";
 import { createUserWithRole } from "../src/modules/accounts/auth.service.js";
 import { RoleChoices } from "../src/modules/accounts/permissions.js";
-import { getUniversityToday } from "../src/common/timezone.js";
+import { getUniversityNow, getUniversityToday } from "../src/common/timezone.js";
 import { authHeaderForUser, createStaffWithUser, resetDatabase } from "./helpers.js";
 
 describe("Phase 4, 5 & 6: Attendance, Substitutions, Holidays, Rules, Best-of-Two & Reports", () => {
@@ -42,7 +42,7 @@ describe("Phase 4, 5 & 6: Attendance, Substitutions, Holidays, Rules, Best-of-Tw
         name: "Sem 1",
         number: 1,
         start_date: "2026-07-01",
-        end_date: "2026-12-01",
+        end_date: "2027-05-31",
       },
     });
     const course = await prisma.course.create({
@@ -139,13 +139,25 @@ describe("Phase 4, 5 & 6: Attendance, Substitutions, Holidays, Rules, Best-of-Tw
       },
     });
 
+    const todayWeekday = getUniversityNow().weekday;
+    await prisma.timetableConfiguration.create({
+      data: {
+        university_id: univ.id,
+        regular_weekdays: Array.from(new Set([0, 1, 2, 3, 4, todayWeekday])),
+      },
+    });
     const ttVer = await prisma.timetableVersion.create({
-      data: { class_section_id: cls.id, version_number: 1, status: "PUBLISHED" },
+      data: {
+        class_section_id: cls.id,
+        version_number: 1,
+        status: "PUBLISHED",
+        effective_from: "2026-07-01",
+      },
     });
     const ttSess1 = await prisma.timetableSession.create({
       data: {
         timetable_version_id: ttVer.id,
-        day_of_week: 0,
+        day_of_week: todayWeekday,
         period_number: 1,
         start_time: "09:00:00",
         end_time: "09:50:00",
@@ -156,7 +168,7 @@ describe("Phase 4, 5 & 6: Attendance, Substitutions, Holidays, Rules, Best-of-Tw
     const ttSess2 = await prisma.timetableSession.create({
       data: {
         timetable_version_id: ttVer.id,
-        day_of_week: 1,
+        day_of_week: 0,
         period_number: 2,
         start_time: "10:00:00",
         end_time: "10:50:00",
@@ -271,8 +283,8 @@ describe("Phase 4, 5 & 6: Attendance, Substitutions, Holidays, Rules, Best-of-Tw
     expect(enr2Rec.status).toBe("OD");
     expect(enr2Rec.correction_logs).toHaveLength(1);
 
-    // Declare holiday on another date and confirm new attendance is blocked
-    const holDate = "2026-08-15";
+    // Declare holiday on a working weekday (2026-08-17 Monday) and confirm new attendance is blocked
+    const holDate = "2026-08-17";
     const holRes = await app.inject({
       method: "POST",
       url: "/api/v1/holidays/",
@@ -332,7 +344,7 @@ describe("Phase 4, 5 & 6: Attendance, Substitutions, Holidays, Rules, Best-of-Tw
     const openRes = await app.inject({
       method: "POST",
       url: "/api/v1/attendance/sessions/open/",
-      payload: { timetable_session: f.ttSess1.id, academic_date: "2026-07-20" },
+      payload: { timetable_session: f.ttSess1.id, academic_date: getUniversityToday() },
       headers: authHeaderForUser(f.staff1.user.id),
     });
     const sessId = openRes.json().id;

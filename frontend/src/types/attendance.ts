@@ -25,6 +25,7 @@ export interface AttendanceSession {
   id: string;
   timetable_session: string | null;
   timetable_version: string;
+  is_extra_session?: boolean;
   class_section: string;
   class_section_label: string;
   subject: string;
@@ -70,6 +71,7 @@ export interface Holiday {
   holiday_type: "FULL_DAY" | "HALF_DAY_MORNING" | "HALF_DAY_AFTERNOON" | "SPECIAL_WORKING_DAY";
   title: string;
   description: string;
+  auto_cancelled_sessions?: number;
 }
 
 export interface SubstituteRequest {

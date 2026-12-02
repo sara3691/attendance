@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import path from "node:path";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { NotFoundError, PermissionDeniedError, ValidationError } from "../../common/errors.js";
@@ -12,6 +13,7 @@ import {
 import {
   commitExcelImportJob,
   createExcelImportJob,
+  getImportsDir,
   inspectJobSheet,
   previewExcelImportJob,
 } from "./imports.service.js";
@@ -200,10 +202,15 @@ export async function importsRoutes(app: FastifyInstance) {
     async (request, reply) => {
       const { jobId } = request.params as { jobId: string };
       const job = await getAuthorizedJob(request.user!, jobId);
-      if (!job.error_report_path || !fs.existsSync(job.error_report_path)) {
+      if (!job.error_report_path) {
         throw new NotFoundError("No error report exists for this import job.");
       }
-      const bytes = fs.readFileSync(job.error_report_path);
+      const rootDir = path.resolve(getImportsDir());
+      const resolvedPath = path.resolve(job.error_report_path);
+      if (!resolvedPath.startsWith(rootDir + path.sep) || !fs.existsSync(resolvedPath)) {
+        throw new NotFoundError("No error report exists for this import job.");
+      }
+      const bytes = fs.readFileSync(resolvedPath);
       return reply
         .header(
           "Content-Type",

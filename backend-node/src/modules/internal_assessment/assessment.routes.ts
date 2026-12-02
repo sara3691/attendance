@@ -26,24 +26,29 @@ const createCycleSchema = z.object({
   class_section: z.string().uuid(),
   subject: z.string().uuid(),
   rule_version: z.string().uuid(),
-  name: z.string().min(1).max(128),
-  test1_name: z.string().max(100).optional(),
+  name: z.string().trim().min(1).max(128),
+  test1_name: z.string().trim().max(100).optional(),
   test1_max_marks: z.union([z.string(), z.number()]).optional(),
-  test2_name: z.string().max(100).optional(),
+  test2_name: z.string().trim().max(100).optional(),
   test2_max_marks: z.union([z.string(), z.number()]).optional(),
+  include_model_exam: z.boolean().optional(),
+  model_exam_name: z.string().trim().max(100).optional(),
+  model_exam_max_marks: z.union([z.string(), z.number()]).optional(),
 });
 
 const markStatusEnum = z.enum(["SCORED", "ABSENT", "EXEMPTED", "PENDING", "MISSING"]);
 
 const saveMarksSchema = z.object({
-  entries: z.array(
-    z.object({
-      assessment_test: z.string().uuid(),
-      student_enrollment: z.string().uuid(),
-      status: markStatusEnum,
-      obtained_marks: z.union([z.string(), z.number()]).nullable().optional(),
-    })
-  ),
+  entries: z
+    .array(
+      z.object({
+        assessment_test: z.string().uuid(),
+        student_enrollment: z.string().uuid(),
+        status: markStatusEnum,
+        obtained_marks: z.union([z.string(), z.number()]).nullable().optional(),
+      })
+    )
+    .min(1),
 });
 
 const correctMarkSchema = z.object({
@@ -51,12 +56,12 @@ const correctMarkSchema = z.object({
   student_enrollment: z.string().uuid(),
   new_status: markStatusEnum,
   new_marks: z.union([z.string(), z.number()]).nullable().optional(),
-  reason: z.string().min(3),
+  reason: z.string().trim().min(3),
 });
 
 const recalculateSchema = z.object({
   rule_version: z.string().uuid(),
-  reason: z.string().min(3),
+  reason: z.string().trim().min(3),
 });
 
 const cycleInclude = {
@@ -85,6 +90,7 @@ function serializeCycle(c: CycleWithIncludes) {
     tests: c.tests.map((t) => ({
       id: t.id,
       test_number: t.test_number,
+      test_type: t.test_type,
       name: t.name,
       max_marks: new Decimal(t.max_marks.toString()).toFixed(2),
       conducted_date: t.conducted_date,
@@ -104,6 +110,8 @@ function serializeFinalizedResult(r: {
   best_of_two_percentage: import("@prisma/client").Prisma.Decimal | null;
   selected_test_number: number | null;
   assessment_internal_marks: import("@prisma/client").Prisma.Decimal;
+  model_exam_percentage: import("@prisma/client").Prisma.Decimal | null;
+  model_internal_marks: import("@prisma/client").Prisma.Decimal;
   total_internal_marks: import("@prisma/client").Prisma.Decimal;
   calculation_snapshot: unknown;
   finalized_at: Date;
@@ -130,6 +138,10 @@ function serializeFinalizedResult(r: {
       : null,
     selected_test_number: r.selected_test_number,
     assessment_internal_marks: new Decimal(r.assessment_internal_marks.toString()).toFixed(2),
+    model_exam_percentage: r.model_exam_percentage
+      ? new Decimal(r.model_exam_percentage.toString()).toFixed(2)
+      : null,
+    model_internal_marks: new Decimal(r.model_internal_marks.toString()).toFixed(2),
     total_internal_marks: new Decimal(r.total_internal_marks.toString()).toFixed(2),
     calculation_snapshot: r.calculation_snapshot,
     finalized_at: r.finalized_at.toISOString(),
@@ -147,7 +159,7 @@ async function getAuthorizedCycle(user: NonNullable<import("fastify").FastifyReq
   if (roles.size === 1 && roles.has(RoleChoices.TEACHING_STAFF)) {
     const assigned = await prisma.staffSubjectAssignment.findFirst({
       where: {
-        staff: { user_id: user.id },
+        staff: { user_id: user.id, is_active: true, is_deleted: false },
         class_section_id: cycle.class_section_id,
         subject_id: cycle.subject_id,
         is_active: true,
@@ -172,15 +184,26 @@ async function getAuthorizedCycle(user: NonNullable<import("fastify").FastifyReq
 export async function assessmentRoutes(app: FastifyInstance) {
   app.get("/cycles/", { preHandler: [requireTeachingStaffOrAbove] }, async (request) => {
     const { page, pageSize, skip, take } = parsePagination(request);
+    const q = request.query as {
+      academic_year?: string;
+      semester?: string;
+      class_section?: string;
+      subject?: string;
+      status?: string;
+    };
     const roles = getUserRoles(request.user!);
-    let where: Record<string, unknown> = {};
+    let scopeWhere: Record<string, unknown> = {};
 
     if (roles.size === 1 && roles.has(RoleChoices.TEACHING_STAFF)) {
       const pairs = await prisma.staffSubjectAssignment.findMany({
-        where: { staff: { user_id: request.user!.id }, is_active: true, is_deleted: false },
+        where: {
+          staff: { user_id: request.user!.id, is_active: true, is_deleted: false },
+          is_active: true,
+          is_deleted: false,
+        },
         select: { class_section_id: true, subject_id: true },
       });
-      where = pairs.length
+      scopeWhere = pairs.length
         ? {
             OR: pairs.map((p) => ({
               class_section_id: p.class_section_id,
@@ -192,7 +215,7 @@ export async function assessmentRoutes(app: FastifyInstance) {
       const univIds = getScopedUniversityIds(request.user!);
       const deptIds = getScopedDepartmentIds(request.user!);
       if (univIds !== null || deptIds !== null) {
-        where = {
+        scopeWhere = {
           class_section: {
             course: {
               ...(deptIds !== null ? { department_id: { in: Array.from(deptIds) } } : {}),
@@ -202,6 +225,15 @@ export async function assessmentRoutes(app: FastifyInstance) {
         };
       }
     }
+
+    const filterWhere = {
+      ...(q.academic_year ? { academic_year_id: q.academic_year } : {}),
+      ...(q.semester ? { semester_id: q.semester } : {}),
+      ...(q.class_section ? { class_section_id: q.class_section } : {}),
+      ...(q.subject ? { subject_id: q.subject } : {}),
+      ...(q.status ? { status: q.status } : {}),
+    };
+    const where = { AND: [scopeWhere, filterWhere] };
 
     const [count, rows] = await Promise.all([
       prisma.internalAssessmentCycle.count({ where }),
@@ -249,6 +281,9 @@ export async function assessmentRoutes(app: FastifyInstance) {
       test1MaxMarks: body.test1_max_marks,
       test2Name: body.test2_name,
       test2MaxMarks: body.test2_max_marks,
+      includeModelExam: body.include_model_exam,
+      modelExamName: body.model_exam_name,
+      modelExamMaxMarks: body.model_exam_max_marks,
       actorId: request.user!.id,
       request,
     });

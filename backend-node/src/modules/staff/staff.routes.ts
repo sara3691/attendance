@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { NotFoundError, PermissionDeniedError } from "../../common/errors.js";
+import { NotFoundError, PermissionDeniedError, ValidationError } from "../../common/errors.js";
 import { buildPaginatedResponse, parsePagination } from "../../common/pagination.js";
 import { prisma } from "../../db/prisma.js";
 import {
@@ -19,12 +19,12 @@ import {
 import { AuditAction, recordAuditLog } from "../audit/audit.service.js";
 
 const staffCreateSchema = z.object({
-  email: z.string().email(),
-  username: z.string().min(1).max(64),
-  full_name: z.string().min(1).max(150),
+  email: z.string().trim().email(),
+  username: z.string().trim().min(1).max(64),
+  full_name: z.string().trim().min(1).max(150),
   password: z.string().min(10),
   department: z.string().uuid(),
-  employee_code: z.string().min(1).max(64),
+  employee_code: z.string().trim().min(1).max(64),
   designation: z.string().max(100).optional().default("Assistant Professor"),
   phone: z.string().max(32).optional().default(""),
   role: z
@@ -47,9 +47,17 @@ function serializeStaff(sp: {
   phone: string;
   is_active: boolean;
   created_at: Date;
-  user: { username: string; email: string; full_name: string };
+  user: {
+    username: string;
+    email: string;
+    full_name: string;
+    role_assignments?: Array<{ role: string; is_active: boolean }>;
+  };
   department: { name: string };
 }) {
+  const roles = (sp.user.role_assignments || [])
+    .filter((r) => r.is_active)
+    .map((r) => r.role);
   return {
     id: sp.id,
     user: sp.user_id,
@@ -63,6 +71,7 @@ function serializeStaff(sp: {
     designation: sp.designation,
     phone: sp.phone,
     is_active: sp.is_active,
+    roles,
     created_at: sp.created_at.toISOString(),
   };
 }
@@ -74,6 +83,9 @@ function buildStaffScopeWhere(user: NonNullable<import("fastify").FastifyRequest
   }
   const univIds = getScopedUniversityIds(user);
   const deptIds = getScopedDepartmentIds(user);
+  if (deptParam && deptIds !== null && !deptIds.has(deptParam)) {
+    throw new PermissionDeniedError("Cannot view staff from another department.");
+  }
   return {
     is_deleted: false,
     ...(univIds !== null ? { university_id: { in: Array.from(univIds) } } : {}),
@@ -115,7 +127,14 @@ export async function staffRoutes(app: FastifyInstance) {
       prisma.staffProfile.findMany({
         where,
         include: {
-          user: { select: { username: true, email: true, full_name: true } },
+          user: {
+            select: {
+              username: true,
+              email: true,
+              full_name: true,
+              role_assignments: { select: { role: true, is_active: true } },
+            },
+          },
           department: { select: { name: true } },
         },
         orderBy: { user: { full_name: "asc" } },
@@ -155,13 +174,21 @@ export async function staffRoutes(app: FastifyInstance) {
 
     validatePasswordStrength(body.password, body);
     const passwordHash = await hashPassword(body.password);
+    const existingCi = await prisma.$queryRaw<Array<{ id: string }>>`
+      SELECT id FROM accounts_user
+      WHERE LOWER(username) = LOWER(${body.username}) OR LOWER(email) = LOWER(${body.email.toLowerCase()})
+      LIMIT 1
+    `;
+    if (existingCi.length > 0) {
+      throw new ValidationError("A user with this username or email already exists.");
+    }
 
     const profile = await prisma.$transaction(async (tx) => {
       const user = await tx.user.create({
         data: {
-          email: body.email.trim().toLowerCase(),
-          username: body.username.trim(),
-          full_name: body.full_name.trim(),
+          email: body.email.toLowerCase(),
+          username: body.username,
+          full_name: body.full_name,
           password: passwordHash,
           role_assignments: {
             create: {
@@ -178,18 +205,26 @@ export async function staffRoutes(app: FastifyInstance) {
           user_id: user.id,
           university_id: department.university_id,
           department_id: department.id,
-          employee_code: body.employee_code.trim().toUpperCase(),
+          employee_code: body.employee_code.toUpperCase(),
           designation: body.designation,
           phone: body.phone,
           is_active: true,
         },
         include: {
-          user: { select: { username: true, email: true, full_name: true } },
+          user: {
+            select: {
+              username: true,
+              email: true,
+              full_name: true,
+              role_assignments: { select: { role: true, is_active: true } },
+            },
+          },
           department: { select: { name: true } },
         },
       });
       await recordAuditLog({
         actorId: request.user!.id,
+        universityId: department.university_id,
         action: AuditAction.CREATE,
         entityType: "StaffProfile",
         entityId: sp.id,
@@ -228,14 +263,17 @@ export async function staffRoutes(app: FastifyInstance) {
       if (univIds !== null && !univIds.has(staffProfile.university_id)) {
         throw new PermissionDeniedError("Cannot reset password for staff in another university.");
       }
+      const targetRoles = getUserRoles(staffProfile.user);
+      const actorRoles = getUserRoles(request.user!);
+      if (targetRoles.has(RoleChoices.SUPER_ADMIN) && !actorRoles.has(RoleChoices.SUPER_ADMIN)) {
+        throw new PermissionDeniedError("Only a Super Admin can reset a Super Admin's password.");
+      }
       const deptIds = getScopedDepartmentIds(request.user!);
       if (deptIds !== null) {
         if (!deptIds.has(staffProfile.department_id)) {
           throw new PermissionDeniedError("Cannot reset password for staff in another department.");
         }
-        const targetRoles = getUserRoles(staffProfile.user);
         if (
-          targetRoles.has(RoleChoices.SUPER_ADMIN) ||
           targetRoles.has(RoleChoices.UNIVERSITY_ADMIN) ||
           targetRoles.has(RoleChoices.DEPARTMENT_ADMIN)
         ) {
@@ -260,18 +298,53 @@ export async function staffRoutes(app: FastifyInstance) {
   app.delete("/:pk/", { preHandler: [requireDepartmentAdminOrAbove] }, async (request, reply) => {
     const { pk } = request.params as { pk: string };
     const where = buildStaffScopeWhere(request.user!);
-    const existing = await prisma.staffProfile.findFirst({ where: { ...where, id: pk } });
-    if (!existing) throw new NotFoundError("Staff profile not found.");
-    await prisma.staffProfile.update({
-      where: { id: existing.id },
-      data: { is_deleted: true, deleted_at: new Date(), deleted_by_id: request.user!.id },
+    const existing = await prisma.staffProfile.findFirst({
+      where: { ...where, id: pk },
+      include: { user: { include: { role_assignments: true } } },
     });
-    await recordAuditLog({
-      actorId: request.user!.id,
-      action: AuditAction.DELETE,
-      entityType: "StaffProfile",
-      entityId: existing.id,
-      request,
+    if (!existing) throw new NotFoundError("Staff profile not found.");
+    if (existing.user_id === request.user!.id) {
+      throw new PermissionDeniedError("Cannot delete your own staff profile.");
+    }
+    const targetRoles = getUserRoles(existing.user);
+    const actorRoles = getUserRoles(request.user!);
+    if (targetRoles.has(RoleChoices.SUPER_ADMIN) && !actorRoles.has(RoleChoices.SUPER_ADMIN)) {
+      throw new PermissionDeniedError("Only a Super Admin can deactivate a Super Admin staff profile.");
+    }
+    if (
+      getScopedDepartmentIds(request.user!) !== null &&
+      (targetRoles.has(RoleChoices.UNIVERSITY_ADMIN) || targetRoles.has(RoleChoices.DEPARTMENT_ADMIN))
+    ) {
+      throw new PermissionDeniedError("Department Admin can only deactivate Teaching Staff.");
+    }
+
+    await prisma.$transaction(async (tx) => {
+      await tx.staffProfile.update({
+        where: { id: existing.id },
+        data: { is_active: false, is_deleted: true, deleted_at: new Date(), deleted_by_id: request.user!.id },
+      });
+      await tx.staffSubjectAssignment.updateMany({
+        where: { staff_id: existing.id, is_active: true },
+        data: { is_active: false, is_deleted: true, deleted_at: new Date(), deleted_by_id: request.user!.id },
+      });
+      await tx.roleAssignment.updateMany({
+        where: { user_id: existing.user_id, is_active: true },
+        data: { is_active: false },
+      });
+      await tx.user.update({
+        where: { id: existing.user_id },
+        data: { is_active: false, password_changed_at: new Date() },
+      });
+      await tx.userSession.deleteMany({ where: { user_id: existing.user_id } });
+      await recordAuditLog({
+        actorId: request.user!.id,
+        universityId: existing.university_id,
+        action: AuditAction.DELETE,
+        entityType: "StaffProfile",
+        entityId: existing.id,
+        request,
+        tx,
+      });
     });
     return reply.status(204).send();
   });

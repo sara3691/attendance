@@ -69,9 +69,23 @@ export function SubjectsPage() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["staff-assignments"] });
       setFeedback({ type: "ok", msg: "Staff assigned to subject & class." });
+      setAssignForm({ staff: "", class_section: "", subject: "", is_primary: true });
     },
     onError: (err) => setFeedback({ type: "err", msg: extractApiErrorMessage(err) }),
   });
+
+  const selectedClassObj = (classes.data || []).find((c) => c.id === assignForm.class_section);
+  const filteredCourses = (courses.data || []).filter(
+    (c) => !subForm.department || c.department === subForm.department
+  );
+  const filteredSemesters = (semesters.data || []).filter(
+    (s) => !subForm.academic_year || s.academic_year === subForm.academic_year
+  );
+  const filteredAssignSubjects = (subjects.data || []).filter(
+    (sb) =>
+      !selectedClassObj ||
+      (sb.course === selectedClassObj.course && sb.semester === selectedClassObj.semester)
+  );
 
   return (
     <div className="space-y-6">
@@ -97,7 +111,7 @@ export function SubjectsPage() {
             <CardContent className="grid gap-3 sm:grid-cols-2">
               <div>
                 <Label>Department</Label>
-                <select className="mt-1 h-10 w-full rounded-md border px-3 text-sm" value={subForm.department} onChange={(e) => setSubForm({ ...subForm, department: e.target.value })}>
+                <select className="mt-1 h-10 w-full rounded-md border px-3 text-sm" value={subForm.department} onChange={(e) => setSubForm({ ...subForm, department: e.target.value, course: "" })}>
                   <option value="">Select department...</option>
                   {(departments.data || []).map((d) => <option key={d.id} value={d.id}>{d.code} - {d.name}</option>)}
                 </select>
@@ -106,12 +120,12 @@ export function SubjectsPage() {
                 <Label>Course</Label>
                 <select className="mt-1 h-10 w-full rounded-md border px-3 text-sm" value={subForm.course} onChange={(e) => setSubForm({ ...subForm, course: e.target.value })}>
                   <option value="">Select course...</option>
-                  {(courses.data || []).map((c) => <option key={c.id} value={c.id}>{c.code} - {c.name}</option>)}
+                  {filteredCourses.map((c) => <option key={c.id} value={c.id}>{c.code} - {c.name}</option>)}
                 </select>
               </div>
               <div>
                 <Label>Academic Year</Label>
-                <select className="mt-1 h-10 w-full rounded-md border px-3 text-sm" value={subForm.academic_year} onChange={(e) => setSubForm({ ...subForm, academic_year: e.target.value })}>
+                <select className="mt-1 h-10 w-full rounded-md border px-3 text-sm" value={subForm.academic_year} onChange={(e) => setSubForm({ ...subForm, academic_year: e.target.value, semester: "" })}>
                   <option value="">Select academic year...</option>
                   {(years.data || []).map((y) => <option key={y.id} value={y.id}>{y.name}</option>)}
                 </select>
@@ -120,7 +134,7 @@ export function SubjectsPage() {
                 <Label>Semester</Label>
                 <select className="mt-1 h-10 w-full rounded-md border px-3 text-sm" value={subForm.semester} onChange={(e) => setSubForm({ ...subForm, semester: e.target.value })}>
                   <option value="">Select semester...</option>
-                  {(semesters.data || []).map((s) => <option key={s.id} value={s.id}>{s.academic_year_name} - {s.name}</option>)}
+                  {filteredSemesters.map((s) => <option key={s.id} value={s.id}>{s.academic_year_name} - {s.name}</option>)}
                 </select>
               </div>
               <div><Label>Subject Code</Label><Input value={subForm.code} onChange={(e) => setSubForm({ ...subForm, code: e.target.value })} placeholder="CS101" /></div>
@@ -152,7 +166,7 @@ export function SubjectsPage() {
               </div>
               <div>
                 <Label>Class Section</Label>
-                <select className="mt-1 h-10 w-full rounded-md border px-3 text-sm" value={assignForm.class_section} onChange={(e) => setAssignForm({ ...assignForm, class_section: e.target.value })}>
+                <select className="mt-1 h-10 w-full rounded-md border px-3 text-sm" value={assignForm.class_section} onChange={(e) => setAssignForm({ ...assignForm, class_section: e.target.value, subject: "" })}>
                   <option value="">Select class...</option>
                   {(classes.data || []).map((c) => <option key={c.id} value={c.id}>{c.course_code} {c.name} ({c.semester_name})</option>)}
                 </select>
@@ -161,7 +175,7 @@ export function SubjectsPage() {
                 <Label>Subject</Label>
                 <select className="mt-1 h-10 w-full rounded-md border px-3 text-sm" value={assignForm.subject} onChange={(e) => setAssignForm({ ...assignForm, subject: e.target.value })}>
                   <option value="">Select subject...</option>
-                  {(subjects.data || []).map((sb) => <option key={sb.id} value={sb.id}>{sb.code} - {sb.name} ({sb.semester_name})</option>)}
+                  {filteredAssignSubjects.map((sb) => <option key={sb.id} value={sb.id}>{sb.code} - {sb.name} ({sb.semester_name})</option>)}
                 </select>
               </div>
               <Button disabled={assignMut.isPending} onClick={() => assignMut.mutate(assignForm)}>Assign Staff</Button>

@@ -11,7 +11,7 @@ export function parsePagination(request: FastifyRequest): PaginationParams {
   const q = request.query as Record<string, string | undefined>;
   const rawPage = Number(q.page || 1);
   const rawSize = Number(q.page_size || 25);
-  const page = Number.isFinite(rawPage) && rawPage >= 1 ? Math.floor(rawPage) : 1;
+  const page = Number.isFinite(rawPage) && rawPage >= 1 ? Math.min(100_000, Math.floor(rawPage)) : 1;
   const pageSize =
     Number.isFinite(rawSize) && rawSize >= 1 ? Math.min(200, Math.floor(rawSize)) : 25;
   return {
@@ -31,8 +31,13 @@ export function buildPaginatedResponse<T>(opts: {
 }) {
   const { count, results, page, pageSize, request } = opts;
   const totalPages = Math.max(1, Math.ceil(count / pageSize));
-  const basePath = request.url.split("?")[0] || "/";
-  const makeUrl = (targetPage: number) => `${basePath}?page=${targetPage}&page_size=${pageSize}`;
+  const [basePath, rawQuery] = (request.url || "/").split("?");
+  const makeUrl = (targetPage: number) => {
+    const params = new URLSearchParams(rawQuery || "");
+    params.set("page", String(targetPage));
+    params.set("page_size", String(pageSize));
+    return `${basePath || "/"}?${params.toString()}`;
+  };
 
   return {
     count,

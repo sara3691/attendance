@@ -3,19 +3,23 @@ import { useQuery } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { PaginationBar } from "@/components/ui/pagination";
 import { Select } from "@/components/ui/select";
-import { listAuditLogs } from "@/features/reports/reportsApi";
+import { listAuditLogsPaginated } from "@/features/reports/reportsApi";
 
 export function AuditLogsPage() {
   const [actionFilter, setActionFilter] = useState("");
   const [entityFilter, setEntityFilter] = useState("");
+  const [page, setPage] = useState(1);
 
   const logs = useQuery({
-    queryKey: ["audit-logs", actionFilter, entityFilter],
+    queryKey: ["audit-logs", actionFilter, entityFilter, page],
     queryFn: () =>
-      listAuditLogs({
+      listAuditLogsPaginated({
         action: actionFilter || undefined,
         entity_type: entityFilter || undefined,
+        page,
+        page_size: 25,
       }),
   });
 
@@ -32,7 +36,14 @@ export function AuditLogsPage() {
         <CardHeader className="grid gap-3 sm:grid-cols-2">
           <div>
             <Label>Action</Label>
-            <Select className="mt-1" value={actionFilter} onChange={(e) => setActionFilter(e.target.value)}>
+            <Select
+              className="mt-1"
+              value={actionFilter}
+              onChange={(e) => {
+                setActionFilter(e.target.value);
+                setPage(1);
+              }}
+            >
               <option value="">All Actions</option>
               <option value="CREATE">CREATE</option>
               <option value="UPDATE">UPDATE</option>
@@ -51,10 +62,17 @@ export function AuditLogsPage() {
           </div>
           <div>
             <Label>Entity Type</Label>
-            <Input value={entityFilter} onChange={(e) => setEntityFilter(e.target.value)} placeholder="e.g. AttendanceSession, Student" />
+            <Input
+              value={entityFilter}
+              onChange={(e) => {
+                setEntityFilter(e.target.value);
+                setPage(1);
+              }}
+              placeholder="e.g. AttendanceSession, Student"
+            />
           </div>
         </CardHeader>
-        <CardContent className="overflow-x-auto">
+        <CardContent className="space-y-4 overflow-x-auto">
           <table className="w-full text-xs sm:text-sm">
             <thead>
               <tr className="border-b text-left text-muted-foreground">
@@ -67,7 +85,7 @@ export function AuditLogsPage() {
               </tr>
             </thead>
             <tbody>
-              {(logs.data || []).map((log) => (
+              {(logs.data?.results || []).map((log) => (
                 <tr key={log.id} className="border-b">
                   <td className="py-2">{new Date(log.created_at).toLocaleString()}</td>
                   <td>{log.actor_username || "system"}</td>
@@ -79,6 +97,12 @@ export function AuditLogsPage() {
               ))}
             </tbody>
           </table>
+          <PaginationBar
+            page={page}
+            pageSize={25}
+            totalCount={logs.data?.count ?? 0}
+            onPageChange={setPage}
+          />
         </CardContent>
       </Card>
     </div>

@@ -73,6 +73,14 @@ export function StudentImportPage() {
       setJob(data);
       setSelectedSheet(data.selected_sheet);
       setPreview(null);
+      const autoMap: Record<string, string> = {};
+      for (const field of SYSTEM_FIELD_DEFINITIONS) {
+        const match = data.detected_headers.find(
+          (h) => h.toLowerCase().replace(/[^a-z0-9]/g, "") === field.key.replace(/_/g, "")
+        );
+        if (match) autoMap[field.key] = match;
+      }
+      setColumnMapping(autoMap);
     },
     onError: (err) => setErrorMsg(extractApiErrorMessage(err)),
   });
@@ -104,13 +112,18 @@ export function StudentImportPage() {
 
   const handleDownloadErrors = async () => {
     if (!job) return;
-    const blob = await downloadErrorReport(job.id);
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `import_errors_${job.id}.xlsx`;
-    a.click();
-    URL.revokeObjectURL(url);
+    setErrorMsg(null);
+    try {
+      const blob = await downloadErrorReport(job.id);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `import_errors_${job.id}.xlsx`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setErrorMsg(extractApiErrorMessage(err));
+    }
   };
 
   return (

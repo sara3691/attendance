@@ -15,7 +15,11 @@ export async function ensureDatabaseIndexes(): Promise<void> {
   const boolFalse = isSqlite ? "0" : "FALSE";
 
   const statements = [
-    `CREATE UNIQUE INDEX IF NOT EXISTS "uq_active_role_assignment" ON "accounts_role_assignment" ("user_id", "role", "university_id", "department_id") WHERE "is_active" = ${boolTrue}`,
+    `DROP INDEX IF EXISTS "uq_active_role_assignment"`,
+    `DROP INDEX IF EXISTS "uq_holiday_scope_date"`,
+    `DROP INDEX IF EXISTS "uq_saturday_override_scope"`,
+    `DROP INDEX IF EXISTS "uq_active_rule_assignment_scope"`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS "uq_active_role_assignment_v2" ON "accounts_role_assignment" ("user_id", "role", COALESCE("university_id", ''), COALESCE("department_id", '')) WHERE "is_active" = ${boolTrue}`,
     `CREATE UNIQUE INDEX IF NOT EXISTS "uq_university_active_code" ON "university_university" ("code") WHERE "is_deleted" = ${boolFalse}`,
     `CREATE UNIQUE INDEX IF NOT EXISTS "uq_department_univ_active_code" ON "departments_department" ("university_id", "code") WHERE "is_deleted" = ${boolFalse}`,
     `CREATE UNIQUE INDEX IF NOT EXISTS "uq_course_dept_active_code" ON "academics_course" ("department_id", "code") WHERE "is_deleted" = ${boolFalse}`,
@@ -29,10 +33,11 @@ export async function ensureDatabaseIndexes(): Promise<void> {
     `CREATE UNIQUE INDEX IF NOT EXISTS "uq_subject_course_sem_code" ON "subjects_subject" ("course_id", "semester_id", "code") WHERE "is_deleted" = ${boolFalse}`,
     `CREATE UNIQUE INDEX IF NOT EXISTS "uq_active_staff_class_subject" ON "subjects_staff_assignment" ("staff_id", "class_section_id", "subject_id") WHERE "is_deleted" = ${boolFalse} AND "is_active" = ${boolTrue}`,
     `CREATE UNIQUE INDEX IF NOT EXISTS "uq_period_template_univ_num" ON "timetable_period_template" ("university_id", "period_number") WHERE "is_deleted" = ${boolFalse}`,
-    `CREATE UNIQUE INDEX IF NOT EXISTS "uq_holiday_scope_date" ON "holidays_holiday" ("university_id", "department_id", "class_section_id", "date") WHERE "is_deleted" = ${boolFalse}`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS "uq_saturday_override_scope_v2" ON "timetable_saturday_override" ("university_id", "academic_date", COALESCE("department_id", ''), COALESCE("class_section_id", ''))`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS "uq_holiday_scope_date_v2" ON "holidays_holiday" ("university_id", COALESCE("department_id", ''), COALESCE("class_section_id", ''), "date") WHERE "is_deleted" = ${boolFalse}`,
     `CREATE UNIQUE INDEX IF NOT EXISTS "uq_active_substitute_session_date" ON "substitutions_request" ("timetable_session_id", "academic_date") WHERE "status" IN ('PENDING', 'APPROVED')`,
     `CREATE UNIQUE INDEX IF NOT EXISTS "uq_attendance_class_date_period_active" ON "attendance_session" ("class_section_id", "academic_date", "period_number") WHERE "status" != 'CANCELLED'`,
-    `CREATE UNIQUE INDEX IF NOT EXISTS "uq_active_rule_assignment_scope" ON "rules_engine_assignment" ("academic_year_id", "semester_id", "course_id", "class_section_id", "subject_id") WHERE "is_active" = ${boolTrue}`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS "uq_active_rule_assignment_scope_v2" ON "rules_engine_assignment" ("academic_year_id", "semester_id", COALESCE("course_id", ''), COALESCE("class_section_id", ''), COALESCE("subject_id", '')) WHERE "is_active" = ${boolTrue}`,
   ];
 
   for (const sql of statements) {

@@ -64,11 +64,12 @@ export function registerAuthHooks(app: FastifyInstance): void {
     }
 
     // Require CSRF token for session-based browser POST/PUT/PATCH/DELETE
+    const hasSessionCookie = Boolean(request.cookies?.[env.sessionCookieName]);
     const isAuthLoginOrSessionAction =
       urlPath.startsWith("/api/v1/auth/login") ||
-      urlPath.startsWith("/api/v1/auth/logout") ||
+      (urlPath.startsWith("/api/v1/auth/logout") && hasSessionCookie) ||
       request.authMethod === "session" ||
-      Boolean(request.cookies?.[env.sessionCookieName]) ||
+      hasSessionCookie ||
       Boolean(request.cookies?.[env.csrfCookieName]);
 
     if (!isAuthLoginOrSessionAction) {

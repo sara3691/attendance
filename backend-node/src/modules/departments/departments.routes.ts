@@ -47,11 +47,18 @@ export async function departmentsRoutes(app: FastifyInstance) {
     const univIds = getScopedUniversityIds(request.user!);
     const deptIds = getScopedDepartmentIds(request.user!);
 
-    const where = {
+    if (q.university && univIds !== null && !univIds.has(q.university)) {
+      throw new PermissionDeniedError("Cannot view departments outside your assigned university.");
+    }
+    const where: import("@prisma/client").Prisma.DepartmentWhereInput = {
       is_deleted: false,
-      ...(univIds !== null ? { university_id: { in: Array.from(univIds) } } : {}),
+      university: { is_deleted: false },
+      ...(q.university
+        ? { university_id: q.university }
+        : univIds !== null
+          ? { university_id: { in: Array.from(univIds) } }
+          : {}),
       ...(deptIds !== null ? { id: { in: Array.from(deptIds) } } : {}),
-      ...(q.university ? { university_id: q.university } : {}),
     };
 
     const [count, rows] = await Promise.all([
@@ -80,9 +87,14 @@ export async function departmentsRoutes(app: FastifyInstance) {
     if (univIds !== null && !univIds.has(body.university)) {
       throw new PermissionDeniedError("Cannot create department in another university.");
     }
+    const univ = await prisma.university.findFirst({
+      where: { id: body.university, is_deleted: false },
+    });
+    if (!univ) throw new NotFoundError("University not found.");
+
     const obj = await prisma.department.create({
       data: {
-        university_id: body.university,
+        university_id: univ.id,
         name: body.name.trim(),
         code: body.code.trim().toUpperCase(),
         is_active: body.is_active,
@@ -91,6 +103,7 @@ export async function departmentsRoutes(app: FastifyInstance) {
     });
     await recordAuditLog({
       actorId: request.user!.id,
+      universityId: univ.id,
       action: AuditAction.CREATE,
       entityType: "Department",
       entityId: obj.id,

@@ -3,7 +3,9 @@ import type { PaginatedResponse } from "@/types/academics";
 import type { AcademicRule, RuleConfig, RuleVersion } from "@/types/assessments";
 
 export async function listAcademicRules() {
-  const { data } = await apiClient.get<PaginatedResponse<AcademicRule>>("/rules/");
+  const { data } = await apiClient.get<PaginatedResponse<AcademicRule>>("/rules/", {
+    params: { page_size: 200 },
+  });
   return data.results;
 }
 
@@ -13,6 +15,14 @@ export async function createAcademicRule(payload: {
   rule_type: "ATTENDANCE" | "INTERNAL_ASSESSMENT" | "COMBINED";
 }) {
   const { data } = await apiClient.post<AcademicRule>("/rules/", payload);
+  return data;
+}
+
+export async function patchAcademicRule(
+  ruleId: string,
+  payload: { name?: string; rule_type?: "ATTENDANCE" | "INTERNAL_ASSESSMENT" | "COMBINED"; is_active?: boolean }
+) {
+  const { data } = await apiClient.patch<AcademicRule>(`/rules/${ruleId}/`, payload);
   return data;
 }
 
@@ -38,7 +48,9 @@ export interface RuleAssignment {
 }
 
 export async function listRuleAssignments() {
-  const { data } = await apiClient.get<PaginatedResponse<RuleAssignment>>("/rules/assignments/");
+  const { data } = await apiClient.get<PaginatedResponse<RuleAssignment>>("/rules/assignments/", {
+    params: { page_size: 200 },
+  });
   return data.results;
 }
 
@@ -52,4 +64,13 @@ export async function createRuleAssignment(payload: {
 }) {
   const { data } = await apiClient.post<RuleAssignment>("/rules/assignments/", payload);
   return data;
+}
+
+export async function patchRuleAssignment(id: string, payload: { is_active: boolean }) {
+  const { data } = await apiClient.patch<RuleAssignment>(`/rules/assignments/${id}/`, payload);
+  return data;
+}
+
+export async function deleteRuleAssignment(id: string) {
+  await apiClient.delete(`/rules/assignments/${id}/`);
 }

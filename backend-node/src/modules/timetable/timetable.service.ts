@@ -1,8 +1,122 @@
 import type { FastifyRequest } from "fastify";
-import { getUniversityToday } from "../../common/timezone.js";
+import { getCalendarWeekday, getUniversityToday, isValidCalendarDate } from "../../common/timezone.js";
 import { ValidationError } from "../../common/errors.js";
 import { prisma } from "../../db/prisma.js";
 import { AuditAction, recordAuditLog } from "../audit/audit.service.js";
+
+export interface EffectiveScheduleResolution {
+  allowed: boolean;
+  reason?: string;
+  effectiveWeekday: number | null;
+  customVersionId: string | null;
+  isSaturdayOverride: boolean;
+  overrideMode?: string | null;
+}
+
+/**
+ * Resolves what timetable applies to a class on a calendar date, accounting for
+ * TimetableConfiguration.regular_weekdays and SaturdayOverride (class > department > university).
+ */
+export async function resolveEffectiveDaySchedule(opts: {
+  targetDate: string;
+  classSectionId: string;
+  universityId: string;
+  departmentId: string;
+}): Promise<EffectiveScheduleResolution> {
+  if (!isValidCalendarDate(opts.targetDate)) {
+    return {
+      allowed: false,
+      reason: `Invalid calendar date '${opts.targetDate}'.`,
+      effectiveWeekday: null,
+      customVersionId: null,
+      isSaturdayOverride: false,
+    };
+  }
+
+  const calWeekday = getCalendarWeekday(opts.targetDate);
+  const [config, overrides] = await Promise.all([
+    prisma.timetableConfiguration.findUnique({ where: { university_id: opts.universityId } }),
+    prisma.saturdayOverride.findMany({
+      where: {
+        university_id: opts.universityId,
+        academic_date: opts.targetDate,
+        OR: [
+          { class_section_id: opts.classSectionId },
+          { class_section_id: null, department_id: opts.departmentId },
+          { class_section_id: null, department_id: null },
+        ],
+      },
+    }),
+  ]);
+
+  if (overrides.length > 0) {
+    overrides.sort((a, b) => {
+      const score = (x: typeof a) => (x.class_section_id ? 2 : x.department_id ? 1 : 0);
+      return score(b) - score(a);
+    });
+    const ov = overrides[0]!;
+    if (ov.mode === "NO_CLASSES") {
+      return {
+        allowed: false,
+        reason: `No classes scheduled on ${opts.targetDate} (${ov.reason || "NO_CLASSES override"}).`,
+        effectiveWeekday: null,
+        customVersionId: null,
+        isSaturdayOverride: true,
+        overrideMode: ov.mode,
+      };
+    }
+    if (ov.mode === "FOLLOW_WEEKDAY" && ov.follow_weekday !== null) {
+      return {
+        allowed: true,
+        effectiveWeekday: ov.follow_weekday,
+        customVersionId: null,
+        isSaturdayOverride: true,
+        overrideMode: ov.mode,
+      };
+    }
+    if (ov.mode === "CUSTOM_VERSION" && ov.custom_timetable_version_id) {
+      return {
+        allowed: true,
+        effectiveWeekday: calWeekday,
+        customVersionId: ov.custom_timetable_version_id,
+        isSaturdayOverride: true,
+        overrideMode: ov.mode,
+      };
+    }
+    if (ov.mode === "SPECIAL_WORKING_DAY") {
+      return {
+        allowed: true,
+        effectiveWeekday: ov.follow_weekday ?? calWeekday,
+        customVersionId: null,
+        isSaturdayOverride: true,
+        overrideMode: ov.mode,
+      };
+    }
+  }
+
+  const regularWeekdays = Array.isArray(config?.regular_weekdays)
+    ? (config!.regular_weekdays as number[])
+    : [0, 1, 2, 3, 4];
+
+  if (!regularWeekdays.includes(calWeekday)) {
+    return {
+      allowed: false,
+      reason: `Date ${opts.targetDate} is not a configured working weekday. Configure a Saturday / Special Working Day override to follow a weekday timetable.`,
+      effectiveWeekday: null,
+      customVersionId: null,
+      isSaturdayOverride: false,
+      overrideMode: null,
+    };
+  }
+
+  return {
+    allowed: true,
+    effectiveWeekday: calWeekday,
+    customVersionId: null,
+    isSaturdayOverride: false,
+    overrideMode: null,
+  };
+}
 
 export async function validateTimetableSessionConflicts(opts: {
   versionId: string;
@@ -90,6 +204,28 @@ export async function validateTimetableSessionConflicts(opts: {
     const cs = publishedStaffConflict.timetable_version.class_section;
     throw new ValidationError({
       staff: `Staff conflict: ${staff.user.full_name} is already scheduled in ${cs.course.code} - ${cs.name} (${cs.semester.name}) on day ${opts.dayOfWeek} (${publishedStaffConflict.start_time}-${publishedStaffConflict.end_time}).`,
+    });
+  }
+
+  // Intra-draft class overlap check (different teachers or periods overlapping in the same class draft)
+  const draftClassConflict = await prisma.timetableSession.findFirst({
+    where: {
+      timetable_version_id: version.id,
+      day_of_week: opts.dayOfWeek,
+      OR: [
+        { period_number: opts.periodNumber },
+        {
+          is_break: false,
+          start_time: { lt: opts.endTime },
+          end_time: { gt: opts.startTime },
+        },
+      ],
+      ...(opts.excludeSessionId ? { id: { not: opts.excludeSessionId } } : {}),
+    },
+  });
+  if (draftClassConflict) {
+    throw new ValidationError({
+      period_number: "Another session already exists in this class timetable for that period or overlapping time range.",
     });
   }
 

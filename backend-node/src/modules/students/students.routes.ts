@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
+import { isValidCalendarDate } from "../../common/timezone.js";
 import { NotFoundError, PermissionDeniedError, ValidationError } from "../../common/errors.js";
 import { buildPaginatedResponse, parsePagination } from "../../common/pagination.js";
 import { prisma } from "../../db/prisma.js";
@@ -13,22 +14,40 @@ import {
   RoleChoices,
 } from "../accounts/permissions.js";
 import { AuditAction, recordAuditLog } from "../audit/audit.service.js";
+import { NotificationCategory, notifyUser } from "../notifications/notifications.service.js";
 
 const studentCreateSchema = z.object({
   department: z.string().uuid(),
-  registration_number: z.string().min(1).max(64),
-  full_name: z.string().min(1).max(150),
+  registration_number: z.string().trim().min(1).max(64),
+  full_name: z.string().trim().min(1).max(150),
   class_section: z.string().uuid(),
   date_of_birth: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
-  email: z.string().email().or(z.literal("")).optional().default(""),
-  phone: z.string().max(32).optional().default(""),
-  guardian_name: z.string().max(150).optional().default(""),
-  roll_number: z.string().max(32).optional().default(""),
+  email: z.string().trim().email().or(z.literal("")).optional().default(""),
+  phone: z.string().trim().max(32).optional().default(""),
+  guardian_name: z.string().trim().max(150).optional().default(""),
+  roll_number: z.string().trim().max(32).optional().default(""),
 });
 
 const promoteSchema = z.object({
   source_enrollment_ids: z.array(z.string().uuid()).min(1),
   target_class_section: z.string().uuid(),
+});
+
+const enrollmentRequestCreateSchema = z.object({
+  class_section: z.string().uuid(),
+  registration_number: z.string().trim().min(1).max(64),
+  full_name: z.string().trim().min(1).max(150),
+  roll_number: z.string().trim().max(32).optional().default(""),
+  email: z.string().trim().email().or(z.literal("")).optional().default(""),
+  phone: z.string().trim().max(32).optional().default(""),
+  date_of_birth: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  guardian_name: z.string().trim().max(150).optional().default(""),
+  reason: z.string().trim().min(3).max(500),
+});
+
+const enrollmentRequestReviewSchema = z.object({
+  decision: z.enum(["APPROVED", "REJECTED"]),
+  review_remarks: z.string().trim().max(255).optional().default(""),
 });
 
 function serializeEnrollment(e: {
@@ -73,17 +92,17 @@ function buildStudentWhere(
   const roles = getUserRoles(user);
   const base: Prisma.StudentWhereInput = { is_deleted: false };
   if (roles.size === 1 && roles.has(RoleChoices.TEACHING_STAFF)) {
+    const staffProfileFilter = {
+      staff: { user_id: user.id, is_deleted: false, is_active: true },
+      is_active: true,
+      is_deleted: false,
+    };
     base.enrollments = {
       some: {
         is_deleted: false,
+        ...(q.class_section ? { class_section_id: q.class_section } : {}),
         class_section: {
-          staff_assignments: {
-            some: {
-              staff: { user_id: user.id },
-              is_active: true,
-              is_deleted: false,
-            },
-          },
+          staff_assignments: { some: staffProfileFilter },
         },
       },
     };
@@ -91,19 +110,17 @@ function buildStudentWhere(
     const univIds = getScopedUniversityIds(user);
     if (univIds !== null) base.university_id = { in: Array.from(univIds) };
     const deptIds = getScopedDepartmentIds(user);
-    if (deptIds !== null) base.department_id = { in: Array.from(deptIds) };
-  }
+    if (q.department && deptIds !== null && !deptIds.has(q.department)) {
+      throw new PermissionDeniedError("Cannot view students from another department.");
+    }
+    if (q.department) base.department_id = q.department;
+    else if (deptIds !== null) base.department_id = { in: Array.from(deptIds) };
 
-  if (q.department) base.department_id = q.department;
-  if (q.class_section) {
-    base.enrollments = {
-      ...(base.enrollments as Prisma.StudentEnrollmentListRelationFilter | undefined),
-      some: {
-        ...(base.enrollments?.some || {}),
-        class_section_id: q.class_section,
-        is_deleted: false,
-      },
-    };
+    if (q.class_section) {
+      base.enrollments = {
+        some: { class_section_id: q.class_section, is_deleted: false },
+      };
+    }
   }
   if (q.search?.trim()) {
     const term = q.search.trim();
@@ -151,21 +168,34 @@ function serializeStudent(s: StudentWithIncludes) {
 }
 
 export async function studentsRoutes(app: FastifyInstance) {
-  app.get("/enrollments/", { preHandler: [requireDepartmentAdminOrAbove] }, async (request) => {
+  app.get("/enrollments/", { preHandler: [requireTeachingStaffOrAbove] }, async (request) => {
     const { page, pageSize, skip, take } = parsePagination(request);
     const q = request.query as { class_section?: string; status?: string };
+    const roles = getUserRoles(request.user!);
     const univIds = getScopedUniversityIds(request.user!);
     const deptIds = getScopedDepartmentIds(request.user!);
 
     const where: Prisma.StudentEnrollmentWhereInput = {
       is_deleted: false,
       student: {
+        is_deleted: false,
         ...(univIds !== null ? { university_id: { in: Array.from(univIds) } } : {}),
         ...(deptIds !== null ? { department_id: { in: Array.from(deptIds) } } : {}),
       },
       ...(q.class_section ? { class_section_id: q.class_section } : {}),
       ...(q.status ? { status: q.status } : {}),
     };
+    if (roles.size === 1 && roles.has(RoleChoices.TEACHING_STAFF)) {
+      where.class_section = {
+        staff_assignments: {
+          some: {
+            staff: { user_id: request.user!.id, is_deleted: false, is_active: true },
+            is_active: true,
+            is_deleted: false,
+          },
+        },
+      };
+    }
 
     const [count, rows] = await Promise.all([
       prisma.studentEnrollment.count({ where }),
@@ -193,10 +223,370 @@ export async function studentsRoutes(app: FastifyInstance) {
     });
   });
 
+  // ---- Staff Student Enrollment Requests ----
+  app.get("/enrollment-requests/", { preHandler: [requireTeachingStaffOrAbove] }, async (request) => {
+    const { page, pageSize, skip, take } = parsePagination(request);
+    const q = request.query as { status?: string };
+    const roles = getUserRoles(request.user!);
+    const univIds = getScopedUniversityIds(request.user!);
+    const deptIds = getScopedDepartmentIds(request.user!);
+
+    const where: Prisma.StudentEnrollmentRequestWhereInput = {
+      ...(q.status ? { status: q.status } : {}),
+      ...(roles.size === 1 && roles.has(RoleChoices.TEACHING_STAFF)
+        ? { requested_by_user_id: request.user!.id }
+        : {
+            ...(univIds !== null ? { university_id: { in: Array.from(univIds) } } : {}),
+            ...(deptIds !== null ? { department_id: { in: Array.from(deptIds) } } : {}),
+          }),
+    };
+
+    const [count, rows] = await Promise.all([
+      prisma.studentEnrollmentRequest.count({ where }),
+      prisma.studentEnrollmentRequest.findMany({
+        where,
+        include: {
+          class_section: { include: { course: { select: { code: true } }, semester: { select: { name: true } } } },
+          requested_by_user: { select: { full_name: true } },
+          reviewed_by: { select: { full_name: true } },
+        },
+        orderBy: [{ status: "asc" }, { created_at: "desc" }],
+        skip,
+        take,
+      }),
+    ]);
+
+    return buildPaginatedResponse({
+      count,
+      results: rows.map((r) => ({
+        id: r.id,
+        university: r.university_id,
+        department: r.department_id,
+        class_section: r.class_section_id,
+        class_section_label: `${r.class_section.course.code} ${r.class_section.name} (${r.class_section.semester.name})`,
+        requested_by_name: r.requested_by_user.full_name,
+        registration_number: r.registration_number,
+        full_name: r.full_name,
+        roll_number: r.roll_number,
+        email: r.email,
+        phone: r.phone,
+        date_of_birth: r.date_of_birth,
+        guardian_name: r.guardian_name,
+        reason: r.reason,
+        status: r.status,
+        reviewed_by_name: r.reviewed_by?.full_name ?? null,
+        reviewed_at: r.reviewed_at?.toISOString() ?? null,
+        review_remarks: r.review_remarks,
+        created_enrollment_id: r.created_enrollment_id,
+        created_at: r.created_at.toISOString(),
+      })),
+      page,
+      pageSize,
+      request,
+    });
+  });
+
+  app.post("/enrollment-requests/", { preHandler: [requireTeachingStaffOrAbove] }, async (request, reply) => {
+    const body = enrollmentRequestCreateSchema.parse(request.body);
+    if (body.date_of_birth && !isValidCalendarDate(body.date_of_birth)) {
+      throw new ValidationError({ date_of_birth: "Invalid calendar date of birth." });
+    }
+    const cls = await prisma.classSection.findFirst({
+      where: { id: body.class_section, is_deleted: false },
+      include: { course: { include: { department: true } }, semester: true },
+    });
+    if (!cls) throw new NotFoundError("Class section not found.");
+
+    const roles = getUserRoles(request.user!);
+    const staffProfile = await prisma.staffProfile.findFirst({
+      where: { user_id: request.user!.id, is_deleted: false, is_active: true },
+    });
+
+    if (roles.size === 1 && roles.has(RoleChoices.TEACHING_STAFF)) {
+      if (!staffProfile) {
+        throw new PermissionDeniedError("No active staff profile found.");
+      }
+      const assigned = await prisma.staffSubjectAssignment.findFirst({
+        where: {
+          staff_id: staffProfile.id,
+          class_section_id: cls.id,
+          is_active: true,
+          is_deleted: false,
+        },
+      });
+      if (!assigned) {
+        throw new PermissionDeniedError(
+          "You can only request student enrollments for classes you are assigned to teach."
+        );
+      }
+    } else {
+      const univIds = getScopedUniversityIds(request.user!);
+      if (univIds !== null && !univIds.has(cls.course.department.university_id)) {
+        throw new PermissionDeniedError("Cannot request enrollment outside your university.");
+      }
+      const deptIds = getScopedDepartmentIds(request.user!);
+      if (deptIds !== null && !deptIds.has(cls.course.department_id)) {
+        throw new PermissionDeniedError("Cannot request enrollment outside your department.");
+      }
+    }
+
+    const regNo = body.registration_number.toUpperCase();
+    const existingStudent = await prisma.student.findFirst({
+      where: {
+        university_id: cls.course.department.university_id,
+        registration_number: regNo,
+        is_deleted: false,
+      },
+    });
+    if (existingStudent) {
+      const dupEnrollment = await prisma.studentEnrollment.findFirst({
+        where: {
+          student_id: existingStudent.id,
+          academic_year_id: cls.semester.academic_year_id,
+          semester_id: cls.semester_id,
+          is_deleted: false,
+        },
+      });
+      if (dupEnrollment) {
+        throw new ValidationError({
+          registration_number: `Student ${regNo} already has an enrollment for this academic year and semester.`,
+        });
+      }
+    }
+
+    const dupPending = await prisma.studentEnrollmentRequest.findFirst({
+      where: {
+        class_section_id: cls.id,
+        registration_number: regNo,
+        status: "PENDING",
+      },
+    });
+    if (dupPending) {
+      throw new ValidationError("A pending enrollment request for this registration number and class already exists.");
+    }
+
+    const reqObj = await prisma.$transaction(async (tx) => {
+      const created = await tx.studentEnrollmentRequest.create({
+        data: {
+          university_id: cls.course.department.university_id,
+          department_id: cls.course.department_id,
+          class_section_id: cls.id,
+          requested_by_user_id: request.user!.id,
+          requested_by_staff_id: staffProfile?.id ?? null,
+          registration_number: regNo,
+          full_name: body.full_name,
+          roll_number: body.roll_number,
+          email: body.email,
+          phone: body.phone,
+          date_of_birth: body.date_of_birth ?? null,
+          guardian_name: body.guardian_name,
+          reason: body.reason,
+          status: "PENDING",
+        },
+        include: {
+          class_section: { include: { course: { select: { code: true } }, semester: { select: { name: true } } } },
+          requested_by_user: { select: { full_name: true } },
+        },
+      });
+      await recordAuditLog({
+        actorId: request.user!.id,
+        universityId: cls.course.department.university_id,
+        action: AuditAction.CREATE,
+        entityType: "StudentEnrollmentRequest",
+        entityId: created.id,
+        afterState: { registration_number: regNo, class_section_id: cls.id },
+        request,
+        tx,
+      });
+
+      // Notify scoped Department/University admins
+      const admins = await tx.roleAssignment.findMany({
+        where: {
+          is_active: true,
+          user_id: { not: request.user!.id },
+          OR: [
+            { role: RoleChoices.DEPARTMENT_ADMIN, department_id: cls.course.department_id },
+            { role: RoleChoices.UNIVERSITY_ADMIN, university_id: cls.course.department.university_id },
+          ],
+        },
+        select: { user_id: true },
+        take: 10,
+      });
+      for (const a of admins) {
+        await notifyUser({
+          recipientId: a.user_id,
+          title: "New Student Enrollment Request",
+          message: `${created.requested_by_user.full_name} requested enrollment for ${regNo} (${body.full_name}) in ${cls.course.code} ${cls.name}.`,
+          category: NotificationCategory.SYSTEM,
+          link: "/students",
+          tx,
+        });
+      }
+
+      return created;
+    });
+
+    return reply.status(201).send({
+      id: reqObj.id,
+      university: reqObj.university_id,
+      department: reqObj.department_id,
+      class_section: reqObj.class_section_id,
+      class_section_label: `${reqObj.class_section.course.code} ${reqObj.class_section.name} (${reqObj.class_section.semester.name})`,
+      requested_by_name: reqObj.requested_by_user.full_name,
+      registration_number: reqObj.registration_number,
+      full_name: reqObj.full_name,
+      roll_number: reqObj.roll_number,
+      status: reqObj.status,
+      reason: reqObj.reason,
+      created_at: reqObj.created_at.toISOString(),
+    });
+  });
+
+  app.post(
+    "/enrollment-requests/:pk/review/",
+    { preHandler: [requireDepartmentAdminOrAbove] },
+    async (request) => {
+      const { pk } = request.params as { pk: string };
+      const univIds = getScopedUniversityIds(request.user!);
+      const deptIds = getScopedDepartmentIds(request.user!);
+
+      const existing = await prisma.studentEnrollmentRequest.findFirst({
+        where: {
+          id: pk,
+          ...(univIds !== null ? { university_id: { in: Array.from(univIds) } } : {}),
+          ...(deptIds !== null ? { department_id: { in: Array.from(deptIds) } } : {}),
+        },
+        include: {
+          class_section: { include: { semester: true, course: true } },
+        },
+      });
+      if (!existing) throw new NotFoundError("Enrollment request not found.");
+      if (existing.status !== "PENDING") {
+        throw new ValidationError("Only PENDING enrollment requests can be reviewed.");
+      }
+
+      const body = enrollmentRequestReviewSchema.parse(request.body);
+      const updated = await prisma.$transaction(async (tx) => {
+        let createdEnrollmentId: string | null = null;
+        if (body.decision === "APPROVED") {
+          let student = await tx.student.findFirst({
+            where: {
+              university_id: existing.university_id,
+              registration_number: existing.registration_number,
+              is_deleted: false,
+            },
+          });
+          if (!student) {
+            student = await tx.student.create({
+              data: {
+                university_id: existing.university_id,
+                department_id: existing.department_id,
+                registration_number: existing.registration_number,
+                full_name: existing.full_name,
+                date_of_birth: existing.date_of_birth,
+                email: existing.email,
+                phone: existing.phone,
+                guardian_name: existing.guardian_name,
+                metadata: {},
+              },
+            });
+          }
+          const dupEnr = await tx.studentEnrollment.findFirst({
+            where: {
+              student_id: student.id,
+              academic_year_id: existing.class_section.semester.academic_year_id,
+              semester_id: existing.class_section.semester_id,
+              is_deleted: false,
+            },
+          });
+          if (dupEnr) {
+            throw new ValidationError(
+              `Student ${existing.registration_number} is already enrolled for this semester.`
+            );
+          }
+          const enrollment = await tx.studentEnrollment.create({
+            data: {
+              student_id: student.id,
+              academic_year_id: existing.class_section.semester.academic_year_id,
+              semester_id: existing.class_section.semester_id,
+              course_id: existing.class_section.course_id,
+              class_section_id: existing.class_section_id,
+              roll_number: existing.roll_number,
+              status: "ACTIVE",
+            },
+          });
+          createdEnrollmentId = enrollment.id;
+        }
+
+        const rev = await tx.studentEnrollmentRequest.update({
+          where: { id: existing.id },
+          data: {
+            status: body.decision,
+            reviewed_by_id: request.user!.id,
+            reviewed_at: new Date(),
+            review_remarks: body.review_remarks,
+            created_enrollment_id: createdEnrollmentId,
+          },
+          include: {
+            class_section: { include: { course: { select: { code: true } }, semester: { select: { name: true } } } },
+            requested_by_user: { select: { full_name: true } },
+            reviewed_by: { select: { full_name: true } },
+          },
+        });
+
+        await recordAuditLog({
+          actorId: request.user!.id,
+          universityId: existing.university_id,
+          action: body.decision === "APPROVED" ? AuditAction.APPROVE : AuditAction.REJECT,
+          entityType: "StudentEnrollmentRequest",
+          entityId: existing.id,
+          afterState: {
+            status: body.decision,
+            registration_number: existing.registration_number,
+            created_enrollment_id: createdEnrollmentId,
+          },
+          reason: body.review_remarks,
+          request,
+          tx,
+        });
+
+        await notifyUser({
+          recipientId: existing.requested_by_user_id,
+          title: `Enrollment Request ${body.decision}`,
+          message: `Enrollment request for ${existing.registration_number} (${existing.full_name}) was ${body.decision.toLowerCase()}.`,
+          category: NotificationCategory.SYSTEM,
+          link: "/students",
+          tx,
+        });
+
+        return rev;
+      });
+
+      return {
+        id: updated.id,
+        status: updated.status,
+        review_remarks: updated.review_remarks,
+        created_enrollment_id: updated.created_enrollment_id,
+        reviewed_by_name: updated.reviewed_by?.full_name ?? null,
+        reviewed_at: updated.reviewed_at?.toISOString() ?? null,
+      };
+    }
+  );
+
   app.get("/", { preHandler: [requireTeachingStaffOrAbove] }, async (request) => {
     const { page, pageSize, skip, take } = parsePagination(request);
     const q = request.query as { department?: string; class_section?: string; search?: string };
     const where = buildStudentWhere(request.user!, q);
+    const roles = getUserRoles(request.user!);
+    let allowedClassIds: Set<string> | null = null;
+    if (roles.size === 1 && roles.has(RoleChoices.TEACHING_STAFF)) {
+      const assigns = await prisma.staffSubjectAssignment.findMany({
+        where: { staff: { user_id: request.user!.id, is_deleted: false, is_active: true }, is_active: true, is_deleted: false },
+        select: { class_section_id: true },
+      });
+      allowedClassIds = new Set(assigns.map((a) => a.class_section_id));
+    }
+
     const [count, rows] = await Promise.all([
       prisma.student.count({ where }),
       prisma.student.findMany({
@@ -209,7 +599,15 @@ export async function studentsRoutes(app: FastifyInstance) {
     ]);
     return buildPaginatedResponse({
       count,
-      results: rows.map(serializeStudent),
+      results: rows.map((s) => {
+        const serialized = serializeStudent(s);
+        if (allowedClassIds !== null) {
+          serialized.enrollments = serialized.enrollments.filter((e) =>
+            allowedClassIds!.has(e.class_section)
+          );
+        }
+        return serialized;
+      }),
       page,
       pageSize,
       request,
@@ -218,6 +616,9 @@ export async function studentsRoutes(app: FastifyInstance) {
 
   app.post("/", { preHandler: [requireDepartmentAdminOrAbove] }, async (request, reply) => {
     const body = studentCreateSchema.parse(request.body);
+    if (body.date_of_birth && !isValidCalendarDate(body.date_of_birth)) {
+      throw new ValidationError({ date_of_birth: "Invalid calendar date of birth." });
+    }
     const [department, classSection] = await Promise.all([
       prisma.department.findFirst({ where: { id: body.department, is_deleted: false } }),
       prisma.classSection.findFirst({
@@ -304,7 +705,17 @@ export async function studentsRoutes(app: FastifyInstance) {
       include: studentInclude,
     });
     if (!student) throw new NotFoundError("Student not found.");
-    return serializeStudent(student);
+    const serialized = serializeStudent(student);
+    const roles = getUserRoles(request.user!);
+    if (roles.size === 1 && roles.has(RoleChoices.TEACHING_STAFF)) {
+      const assigns = await prisma.staffSubjectAssignment.findMany({
+        where: { staff: { user_id: request.user!.id, is_deleted: false, is_active: true }, is_active: true, is_deleted: false },
+        select: { class_section_id: true },
+      });
+      const allowed = new Set(assigns.map((a) => a.class_section_id));
+      serialized.enrollments = serialized.enrollments.filter((e) => allowed.has(e.class_section));
+    }
+    return serialized;
   });
 
   app.delete("/:pk/", { preHandler: [requireDepartmentAdminOrAbove] }, async (request, reply) => {
@@ -312,16 +723,25 @@ export async function studentsRoutes(app: FastifyInstance) {
     const where = buildStudentWhere(request.user!, {});
     const student = await prisma.student.findFirst({ where: { ...where, id: pk } });
     if (!student) throw new NotFoundError("Student not found.");
-    await prisma.student.update({
-      where: { id: student.id },
-      data: { is_deleted: true, deleted_at: new Date(), deleted_by_id: request.user!.id },
-    });
-    await recordAuditLog({
-      actorId: request.user!.id,
-      action: AuditAction.DELETE,
-      entityType: "Student",
-      entityId: student.id,
-      request,
+    const now = new Date();
+    await prisma.$transaction(async (tx) => {
+      await tx.student.update({
+        where: { id: student.id },
+        data: { is_deleted: true, deleted_at: now, deleted_by_id: request.user!.id },
+      });
+      await tx.studentEnrollment.updateMany({
+        where: { student_id: student.id, is_deleted: false },
+        data: { is_deleted: true, deleted_at: now, deleted_by_id: request.user!.id },
+      });
+      await recordAuditLog({
+        actorId: request.user!.id,
+        universityId: student.university_id,
+        action: AuditAction.DELETE,
+        entityType: "Student",
+        entityId: student.id,
+        request,
+        tx,
+      });
     });
     return reply.status(204).send();
   });
@@ -334,6 +754,17 @@ export async function studentsRoutes(app: FastifyInstance) {
       include: studentInclude,
     });
     if (!student) throw new NotFoundError("Student not found.");
+    const roles = getUserRoles(request.user!);
+    if (roles.size === 1 && roles.has(RoleChoices.TEACHING_STAFF)) {
+      const assigned = await prisma.staffSubjectAssignment.findMany({
+        where: { staff: { user_id: request.user!.id }, is_active: true, is_deleted: false },
+        select: { class_section_id: true },
+      });
+      const allowedClasses = new Set(assigned.map((a) => a.class_section_id));
+      return student.enrollments
+        .filter((e) => allowedClasses.has(e.class_section_id))
+        .map(serializeEnrollment);
+    }
     return student.enrollments.map(serializeEnrollment);
   });
 
@@ -358,11 +789,19 @@ export async function studentsRoutes(app: FastifyInstance) {
 
     const created = await prisma.$transaction(async (tx) => {
       const sources = await tx.studentEnrollment.findMany({
-        where: { id: { in: uniqueSourceIds }, is_deleted: false },
+        where: {
+          id: { in: uniqueSourceIds },
+          is_deleted: false,
+          student: {
+            is_deleted: false,
+            ...(univIds !== null ? { university_id: { in: Array.from(univIds) } } : {}),
+            ...(deptIds !== null ? { department_id: { in: Array.from(deptIds) } } : {}),
+          },
+        },
         include: { student: true },
       });
       if (sources.length !== uniqueSourceIds.length) {
-        throw new ValidationError("One or more source enrollments were not found.");
+        throw new ValidationError("One or more source enrollments were not found or outside your scope.");
       }
 
       const targetSemId = targetClass.semester_id;
@@ -371,6 +810,11 @@ export async function studentsRoutes(app: FastifyInstance) {
       const newList = [];
 
       for (const src of sources) {
+        if (src.status !== "ACTIVE") {
+          throw new ValidationError(
+            `Student ${src.student.registration_number} enrollment is ${src.status}; only ACTIVE enrollments can be promoted.`
+          );
+        }
         if (src.student.department_id !== targetClass.course.department_id) {
           throw new ValidationError(
             `Student ${src.student.registration_number} belongs to a different department than the target class.`

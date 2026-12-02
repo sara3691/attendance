@@ -75,10 +75,27 @@ export interface TimetableVersion {
 export interface SaturdayOverride {
   id: string;
   university: string;
+  department?: string | null;
+  department_name?: string | null;
   academic_date: string;
   class_section: string | null;
+  class_section_label?: string | null;
   mode: "FOLLOW_WEEKDAY" | "CUSTOM_VERSION" | "SPECIAL_WORKING_DAY" | "NO_CLASSES";
   follow_weekday: number | null;
   custom_timetable_version: string | null;
   reason: string;
+}
+
+export interface EffectiveTimetableSessionItem extends TimetableSession {
+  attendance_status: string;
+  attendance_session_id: string | null;
+  is_substitute?: boolean;
+  effective_source?: string;
+}
+
+export interface TodaysEffectiveSessionsResponse {
+  date: string;
+  weekday: number;
+  sessions: EffectiveTimetableSessionItem[];
+  blocked_classes?: { class_section_id: string; class_section_label: string; reason: string }[];
 }

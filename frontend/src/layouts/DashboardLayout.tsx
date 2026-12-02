@@ -48,7 +48,6 @@ const NAV_ITEMS: NavItem[] = [
     label: "Students & Enrollments",
     to: "/students",
     icon: FileSpreadsheet,
-    roles: ["SUPER_ADMIN", "UNIVERSITY_ADMIN", "DEPARTMENT_ADMIN"],
   },
   {
     label: "Subjects & Assignments",

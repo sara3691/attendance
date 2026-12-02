@@ -36,8 +36,9 @@ export function StaffPage() {
     mutationFn: createStaff,
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["staff"] });
+      qc.invalidateQueries({ queryKey: ["dashboard-summary"] });
       setFeedback({ type: "ok", msg: "Staff member created." });
-      setForm((f) => ({ ...f, full_name: "", username: "", email: "", password: "", employee_code: "" }));
+      setForm((f) => ({ ...f, full_name: "", username: "", email: "", password: "", employee_code: "", phone: "" }));
     },
     onError: (err) => setFeedback({ type: "err", msg: extractApiErrorMessage(err) }),
   });

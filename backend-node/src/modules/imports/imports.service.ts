@@ -5,6 +5,7 @@ import ExcelJS from "exceljs";
 import type { FastifyRequest } from "fastify";
 import { env } from "../../config/env.js";
 import { ValidationError } from "../../common/errors.js";
+import { isValidCalendarDate } from "../../common/timezone.js";
 import { prisma } from "../../db/prisma.js";
 import { AuditAction, recordAuditLog } from "../audit/audit.service.js";
 
@@ -22,26 +23,43 @@ const REQUIRED_SYSTEM_FIELDS = ["registration_number", "full_name"];
 
 export function sanitizeExcelCell(value: unknown): string {
   const text = value === null || value === undefined ? "" : String(value);
-  if (text && ["=", "+", "-", "@", "\t", "\r"].includes(text[0]!)) {
+  if (!text) return text;
+  const first = text[0]!;
+  const trimmedFirst = text.trimStart()[0] ?? "";
+  if (
+    ["=", "+", "-", "@", "\t", "\r", "\n"].includes(first) ||
+    ["=", "+", "-", "@"].includes(trimmedFirst)
+  ) {
     return `'${text}`;
   }
   return text;
 }
 
-function getImportsDir(): string {
+export function getImportsDir(): string {
   const dir = path.join(env.privateMediaRoot, "imports");
   fs.mkdirSync(dir, { recursive: true });
   return dir;
 }
 
-function extractCellValue(cellValue: ExcelJS.CellValue): unknown {
+function extractCellValue(cellValue: unknown): unknown {
   if (cellValue === null || cellValue === undefined) return null;
   if (cellValue instanceof Date) return cellValue;
   if (typeof cellValue === "object") {
-    if ("result" in cellValue && cellValue.result !== undefined) return cellValue.result;
-    if ("text" in cellValue && cellValue.text !== undefined) return cellValue.text;
-    if ("richText" in cellValue && Array.isArray(cellValue.richText)) {
-      return cellValue.richText.map((r) => r.text).join("");
+    const obj = cellValue as Record<string, unknown>;
+    if ("error" in obj && obj.error !== undefined) {
+      return `[EXCEL_ERROR:${String(obj.error)}]`;
+    }
+    if ("result" in obj && obj.result !== undefined) {
+      return extractCellValue(obj.result);
+    }
+    if ("richText" in obj && Array.isArray(obj.richText)) {
+      return obj.richText.map((r) => String((r as { text?: unknown }).text ?? "")).join("");
+    }
+    if ("text" in obj && obj.text !== undefined) {
+      return extractCellValue(obj.text);
+    }
+    if ("formula" in obj) {
+      return null;
     }
   }
   return cellValue;
@@ -53,7 +71,7 @@ function rowToValuesArray(row: ExcelJS.Row): unknown[] {
   if (Array.isArray(rawValues)) {
     // ExcelJS row.values is 1-indexed (index 0 is undefined)
     for (let i = 1; i < rawValues.length; i++) {
-      vals.push(extractCellValue(rawValues[i] as ExcelJS.CellValue));
+      vals.push(extractCellValue(rawValues[i]));
     }
   }
   return vals;
@@ -85,6 +103,16 @@ async function readWorkbookSheetsAndHeaders(filePath: string, sheetName?: string
   if (!headers.some(Boolean)) {
     throw new ValidationError({ selected_sheet: "Selected worksheet has an empty header row." });
   }
+  const seenHeaders = new Set<string>();
+  for (const h of headers) {
+    if (!h) continue;
+    if (seenHeaders.has(h)) {
+      throw new ValidationError({
+        selected_sheet: `Duplicate column header '${h}' detected in worksheet '${chosen}'.`,
+      });
+    }
+    seenHeaders.add(h);
+  }
   return { sheets, chosen, headers, wb };
 }
 
@@ -113,11 +141,11 @@ export async function createExcelImportJob(opts: {
     throw new ValidationError({ file: "Invalid .xlsx file signature." });
   }
 
-  const cls = await prisma.classSection.findUnique({
-    where: { id: opts.classSectionId },
+  const cls = await prisma.classSection.findFirst({
+    where: { id: opts.classSectionId, is_deleted: false, is_active: true },
     include: { course: { include: { department: true } }, semester: true },
   });
-  if (!cls) throw new ValidationError("Class section not found.");
+  if (!cls) throw new ValidationError("Active class section not found.");
 
   const sha256 = crypto.createHash("sha256").update(opts.buffer).digest("hex");
   const targetPath = path.join(getImportsDir(), `${crypto.randomUUID()}.xlsx`);
@@ -165,6 +193,7 @@ export async function createExcelImportJob(opts: {
 
   await recordAuditLog({
     actorId: opts.userId,
+    universityId: cls.course.department.university_id,
     action: AuditAction.IMPORT,
     entityType: "ExcelImportJob",
     entityId: job.id,
@@ -178,14 +207,29 @@ export async function createExcelImportJob(opts: {
 export async function inspectJobSheet(jobId: string, sheetName: string) {
   const job = await prisma.excelImportJob.findUnique({ where: { id: jobId } });
   if (!job) throw new ValidationError("Import job not found.");
+  if (job.status === "COMPLETED") {
+    throw new ValidationError("Cannot inspect or modify a COMPLETED import job.");
+  }
 
   const parsed = await readWorkbookSheetsAndHeaders(job.stored_path, sheetName);
+  const sheetChanged = parsed.chosen !== job.selected_sheet;
   return prisma.excelImportJob.update({
     where: { id: job.id },
     data: {
       available_sheets: parsed.sheets,
       selected_sheet: parsed.chosen,
       detected_headers: parsed.headers,
+      ...(sheetChanged
+        ? {
+            column_mapping: {},
+            row_errors: [],
+            error_report_path: "",
+            total_rows: 0,
+            duplicate_rows: 0,
+            failed_rows: 0,
+            status: "UPLOADED",
+          }
+        : {}),
     },
     include: {
       uploaded_by: { select: { full_name: true } },
@@ -203,13 +247,19 @@ function parseDob(rawVal: unknown): { dob: string | null; err: string | null } {
     const y = rawVal.getUTCFullYear();
     const m = String(rawVal.getUTCMonth() + 1).padStart(2, "0");
     const d = String(rawVal.getUTCDate()).padStart(2, "0");
-    return { dob: `${y}-${m}-${d}`, err: null };
+    const candidate = `${y}-${m}-${d}`;
+    return isValidCalendarDate(candidate)
+      ? { dob: candidate, err: null }
+      : { dob: null, err: `Invalid date_of_birth '${candidate}'.` };
   }
   const text = String(rawVal).trim();
   const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
-  if (iso) return { dob: text, err: null };
+  if (iso && isValidCalendarDate(text)) return { dob: text, err: null };
   const dmy = /^(\d{2})[-/](\d{2})[-/](\d{4})$/.exec(text);
-  if (dmy) return { dob: `${dmy[3]}-${dmy[2]}-${dmy[1]}`, err: null };
+  if (dmy) {
+    const candidate = `${dmy[3]}-${dmy[2]}-${dmy[1]}`;
+    if (isValidCalendarDate(candidate)) return { dob: candidate, err: null };
+  }
   return {
     dob: null,
     err: `Invalid date_of_birth '${text}' (expected YYYY-MM-DD, DD-MM-YYYY, or DD/MM/YYYY).`,
@@ -289,13 +339,19 @@ async function evaluateWorkbookRows(opts: {
     totalRows += 1;
 
     const mapped: Record<string, unknown> = {};
+    const rowErrs: string[] = [];
     for (const [sysField, excelCol] of Object.entries(opts.columnMapping)) {
       if (!excelCol) continue;
       const colIdx = headerIndex.get(excelCol)!;
-      mapped[sysField] = colIdx < rowVals.length ? rowVals[colIdx] : null;
+      const rawCell = colIdx < rowVals.length ? rowVals[colIdx] : null;
+      if (typeof rawCell === "string" && rawCell.startsWith("[EXCEL_ERROR:")) {
+        rowErrs.push(`Formula error in '${sysField}': ${rawCell.slice(13, -1)}.`);
+        mapped[sysField] = "";
+      } else {
+        mapped[sysField] = rawCell;
+      }
     }
 
-    const rowErrs: string[] = [];
     const regNo =
       mapped.registration_number !== null && mapped.registration_number !== undefined
         ? String(mapped.registration_number).trim().toUpperCase()
@@ -411,6 +467,9 @@ export async function previewExcelImportJob(opts: {
 }) {
   const job = await prisma.excelImportJob.findUnique({ where: { id: opts.jobId } });
   if (!job) throw new ValidationError("Import job not found.");
+  if (job.status === "COMPLETED") {
+    throw new ValidationError("Cannot modify or preview a COMPLETED import job.");
+  }
 
   const { previewRows, errorRows, summary } = await evaluateWorkbookRows({
     universityId: job.university_id,
@@ -488,14 +547,12 @@ export async function commitExcelImportJob(opts: {
     );
   }
 
-  let inserted = 0;
-  let skipped = 0;
+  const validRowsToInsert = previewRows.filter((r) => r.status === "VALID");
+  const skipped = previewRows.length - validRowsToInsert.length;
 
   try {
-    const validRowsToInsert = previewRows.filter((r) => r.status === "VALID");
-    skipped = previewRows.length - validRowsToInsert.length;
-
-    await prisma.$transaction(async (tx) => {
+    const completed = await prisma.$transaction(async (tx) => {
+      let inserted = 0;
       if (validRowsToInsert.length) {
         const studentRecords = validRowsToInsert.map((row) => ({
           id: crypto.randomUUID(),
@@ -524,49 +581,57 @@ export async function commitExcelImportJob(opts: {
         });
         inserted = studentRecords.length;
       }
+
+      const doneJob = await tx.excelImportJob.update({
+        where: { id: job.id },
+        data: {
+          total_rows: summary.total_rows,
+          inserted_rows: inserted,
+          skipped_rows: skipped,
+          duplicate_rows: summary.duplicate_rows,
+          failed_rows: summary.failed_rows,
+          row_errors: errorRows as unknown as import("@prisma/client").Prisma.InputJsonValue,
+          status: "COMPLETED",
+          completed_at: new Date(),
+        },
+        include: {
+          uploaded_by: { select: { full_name: true } },
+          class_section: { select: { name: true } },
+          department: { select: { name: true } },
+        },
+      });
+
+      await recordAuditLog({
+        actorId: opts.actorId,
+        universityId: job.university_id,
+        action: AuditAction.IMPORT,
+        entityType: "ExcelImportJob",
+        entityId: job.id,
+        afterState: {
+          stage: "COMPLETED",
+          total_rows: doneJob.total_rows,
+          inserted_rows: inserted,
+          skipped_rows: skipped,
+          duplicate_rows: doneJob.duplicate_rows,
+          failed_rows: doneJob.failed_rows,
+        },
+        request: opts.request,
+        tx,
+      });
+
+      return doneJob;
     });
+    return completed;
   } catch (err) {
     await prisma.excelImportJob.update({
       where: { id: job.id },
       data: { status: "FAILED" },
     });
+    if (err && typeof err === "object" && "code" in err && (err as { code?: unknown }).code === "P2002") {
+      throw new ValidationError(
+        "Import aborted due to duplicate student registration number conflict with an existing record."
+      );
+    }
     throw err;
   }
-
-  const completed = await prisma.excelImportJob.update({
-    where: { id: job.id },
-    data: {
-      total_rows: summary.total_rows,
-      inserted_rows: inserted,
-      skipped_rows: skipped,
-      duplicate_rows: summary.duplicate_rows,
-      failed_rows: summary.failed_rows,
-      row_errors: errorRows as unknown as import("@prisma/client").Prisma.InputJsonValue,
-      status: "COMPLETED",
-      completed_at: new Date(),
-    },
-    include: {
-      uploaded_by: { select: { full_name: true } },
-      class_section: { select: { name: true } },
-      department: { select: { name: true } },
-    },
-  });
-
-  await recordAuditLog({
-    actorId: opts.actorId,
-    action: AuditAction.IMPORT,
-    entityType: "ExcelImportJob",
-    entityId: job.id,
-    afterState: {
-      stage: "COMPLETED",
-      total_rows: completed.total_rows,
-      inserted_rows: inserted,
-      skipped_rows: skipped,
-      duplicate_rows: completed.duplicate_rows,
-      failed_rows: completed.failed_rows,
-    },
-    request: opts.request,
-  });
-
-  return completed;
 }

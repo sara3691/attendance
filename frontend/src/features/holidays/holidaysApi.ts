@@ -3,7 +3,9 @@ import type { PaginatedResponse } from "@/types/academics";
 import type { Holiday, LeaveRequest, SubstituteRequest } from "@/types/attendance";
 
 export async function listLeaves() {
-  const { data } = await apiClient.get<PaginatedResponse<LeaveRequest>>("/leaves/");
+  const { data } = await apiClient.get<PaginatedResponse<LeaveRequest>>("/leaves/", {
+    params: { page_size: 200 },
+  });
   return data.results;
 }
 
@@ -26,7 +28,9 @@ export async function reviewLeave(
 }
 
 export async function listHolidays() {
-  const { data } = await apiClient.get<PaginatedResponse<Holiday>>("/holidays/");
+  const { data } = await apiClient.get<PaginatedResponse<Holiday>>("/holidays/", {
+    params: { page_size: 200 },
+  });
   return data.results;
 }
 
@@ -44,7 +48,9 @@ export async function createHoliday(payload: {
 }
 
 export async function listSubstitutions() {
-  const { data } = await apiClient.get<PaginatedResponse<SubstituteRequest>>("/substitutions/");
+  const { data } = await apiClient.get<PaginatedResponse<SubstituteRequest>>("/substitutions/", {
+    params: { page_size: 200 },
+  });
   return data.results;
 }
 

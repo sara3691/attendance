@@ -33,15 +33,26 @@ apiClient.interceptors.request.use((config) => {
 
 apiClient.interceptors.response.use(
   (response) => response,
-  (error) => {
-    if (
-      axios.isAxiosError(error) &&
-      error.response?.status === 401 &&
-      typeof window !== "undefined"
-    ) {
-      const reqUrl = error.config?.url || "";
-      if (!reqUrl.includes("/auth/login/") && !reqUrl.includes("/auth/me/")) {
-        window.dispatchEvent(new CustomEvent("unipulse:session-expired"));
+  async (error) => {
+    if (axios.isAxiosError(error)) {
+      const data = error.response?.data;
+      if (
+        typeof Blob !== "undefined" &&
+        data instanceof Blob &&
+        data.type.toLowerCase().includes("json")
+      ) {
+        try {
+          const text = await data.text();
+          error.response!.data = JSON.parse(text);
+        } catch {
+          // keep original blob if malformed
+        }
+      }
+      if (error.response?.status === 401 && typeof window !== "undefined") {
+        const reqUrl = error.config?.url || "";
+        if (!reqUrl.includes("/auth/login/") && !reqUrl.includes("/auth/me/")) {
+          window.dispatchEvent(new CustomEvent("unipulse:session-expired"));
+        }
       }
     }
     return Promise.reject(error);

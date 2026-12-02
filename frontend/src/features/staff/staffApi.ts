@@ -3,7 +3,7 @@ import type { PaginatedResponse, StaffProfile } from "@/types/academics";
 
 export async function listStaff(departmentId?: string) {
   const { data } = await apiClient.get<PaginatedResponse<StaffProfile>>("/staff/", {
-    params: departmentId ? { department: departmentId } : undefined,
+    params: { page_size: 200, ...(departmentId ? { department: departmentId } : {}) },
   });
   return data.results;
 }

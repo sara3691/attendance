@@ -44,6 +44,7 @@ export function AcademicsPage() {
 
   const onSuccess = (key: string, msg: string) => {
     qc.invalidateQueries({ queryKey: [key] });
+    qc.invalidateQueries({ queryKey: ["dashboard-summary"] });
     setFeedback({ type: "ok", msg });
   };
   const onError = (err: unknown) => setFeedback({ type: "err", msg: extractApiErrorMessage(err) });
@@ -77,19 +78,28 @@ export function AcademicsPage() {
 
   const ayMut = useMutation({
     mutationFn: createAcademicYear,
-    onSuccess: () => onSuccess("academic-years", "Academic Year created."),
+    onSuccess: () => {
+      setAyForm((f) => ({ ...f, name: "", start_date: "", end_date: "" }));
+      onSuccess("academic-years", "Academic Year created.");
+    },
     onError,
   });
 
   const semMut = useMutation({
     mutationFn: createSemester,
-    onSuccess: () => onSuccess("semesters", "Semester created."),
+    onSuccess: () => {
+      setSemForm((f) => ({ ...f, name: "", start_date: "", end_date: "" }));
+      onSuccess("semesters", "Semester created.");
+    },
     onError,
   });
 
   const classMut = useMutation({
     mutationFn: createClassSection,
-    onSuccess: () => onSuccess("classes", "Class section created."),
+    onSuccess: () => {
+      setClassForm((f) => ({ ...f, name: "", room_code: "" }));
+      onSuccess("classes", "Class section created.");
+    },
     onError,
   });
 

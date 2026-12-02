@@ -96,7 +96,7 @@ export function DashboardPage() {
         <Card><CardHeader><CardTitle className="text-sm text-muted-foreground">Total Students</CardTitle></CardHeader><CardContent><p className="text-3xl font-bold">{admin?.total_students ?? 0}</p></CardContent></Card>
         <Card><CardHeader><CardTitle className="text-sm text-muted-foreground">Total Staff</CardTitle></CardHeader><CardContent><p className="text-3xl font-bold">{admin?.total_staff ?? 0}</p></CardContent></Card>
         <Card><CardHeader><CardTitle className="text-sm text-muted-foreground">Departments / Classes</CardTitle></CardHeader><CardContent><p className="text-3xl font-bold">{admin?.total_departments ?? 0} / {admin?.active_classes ?? 0}</p></CardContent></Card>
-        <Card><CardHeader><CardTitle className="text-sm text-muted-foreground">Pending Approvals (Leave / Sub)</CardTitle></CardHeader><CardContent><p className="text-3xl font-bold text-amber-600">{admin?.pending_leave_requests ?? 0} / {admin?.pending_substitute_requests ?? 0}</p></CardContent></Card>
+        <Card><CardHeader><CardTitle className="text-sm text-muted-foreground">Pending Approvals (Leave / Sub / Enroll)</CardTitle></CardHeader><CardContent><p className="text-3xl font-bold text-amber-600">{admin?.pending_leave_requests ?? 0} / {admin?.pending_substitute_requests ?? 0} / {admin?.pending_enrollment_requests ?? 0}</p></CardContent></Card>
       </div>
 
       <div className="grid gap-6 lg:grid-cols-2">

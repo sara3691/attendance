@@ -18,11 +18,24 @@ export function defaultRuleConfig() {
     test2_name: "Internal Test 2",
     test2_max_marks: "50.00",
     assessment_internal_max: "5.00",
+    model_exam_name: "Model Exam",
+    model_exam_max_marks: "100.00",
+    model_internal_max: "0.00",
     absent_policy: "TREAT_AS_ZERO",
     exempted_policy: "USE_OTHER_VALID_TEST",
     rounding_mode: "HALF_UP",
     rounding_precision: 2,
   };
+}
+
+function parseBooleanConfig(val: unknown, fallback: boolean): boolean {
+  if (typeof val === "boolean") return val;
+  if (typeof val === "string") {
+    const lower = val.trim().toLowerCase();
+    if (lower === "true") return true;
+    if (lower === "false") return false;
+  }
+  return fallback;
 }
 
 export function applyRounding(value: Decimal, roundingMode = "HALF_UP", precision = 2): Decimal {
@@ -38,6 +51,7 @@ export function applyRounding(value: Decimal, roundingMode = "HALF_UP", precisio
 
 export async function createRuleVersion(opts: {
   academicRuleId: string;
+  universityId?: string;
   ruleName: string;
   effectiveFrom: string;
   config: Record<string, unknown>;
@@ -61,6 +75,7 @@ export async function createRuleVersion(opts: {
     });
     await recordAuditLog({
       actorId: opts.actorId,
+      universityId: opts.universityId ?? null,
       action: AuditAction.CREATE,
       entityType: "RuleVersion",
       entityId: rv.id,
@@ -82,14 +97,27 @@ export async function resolveRuleVersion(opts: {
   semesterId: string;
   academicYearId: string;
   subjectId?: string | null;
+  universityId?: string | null;
 }): Promise<RuleVersion | null> {
   const candidates = await prisma.ruleAssignment.findMany({
     where: {
       academic_year_id: opts.academicYearId,
       semester_id: opts.semesterId,
       is_active: true,
+      rule_version: {
+        academic_rule: {
+          is_active: true,
+          ...(opts.universityId ? { university_id: opts.universityId } : {}),
+        },
+      },
       OR: [
-        ...(opts.subjectId ? [{ subject_id: opts.subjectId }] : []),
+        ...(opts.subjectId
+          ? [
+              { subject_id: opts.subjectId, class_section_id: opts.classSectionId },
+              { subject_id: opts.subjectId, class_section_id: null, course_id: opts.courseId },
+              { subject_id: opts.subjectId, class_section_id: null, course_id: null },
+            ]
+          : []),
         { subject_id: null, class_section_id: opts.classSectionId },
         { subject_id: null, class_section_id: null, course_id: opts.courseId },
         { subject_id: null, class_section_id: null, course_id: null },
@@ -100,9 +128,21 @@ export async function resolveRuleVersion(opts: {
   if (!candidates.length) return null;
 
   candidates.sort((a, b) => {
-    const score = (x: typeof a) =>
-      x.subject_id ? 4 : x.class_section_id ? 3 : x.course_id ? 2 : 1;
-    return score(b) - score(a);
+    const score = (x: typeof a) => {
+      if (x.subject_id && x.class_section_id) return 6;
+      if (x.subject_id && x.course_id) return 5;
+      if (x.subject_id) return 4;
+      if (x.class_section_id) return 3;
+      if (x.course_id) return 2;
+      return 1;
+    };
+    const specDiff = score(b) - score(a);
+    if (specDiff !== 0) return specDiff;
+    const effDiff = b.rule_version.effective_from.localeCompare(a.rule_version.effective_from);
+    if (effDiff !== 0) return effDiff;
+    const verDiff = b.rule_version.version_number - a.rule_version.version_number;
+    if (verDiff !== 0) return verDiff;
+    return b.created_at.getTime() - a.created_at.getTime();
   });
   return candidates[0]!.rule_version;
 }
@@ -137,24 +177,26 @@ export async function calculateBulkAttendanceMetrics(opts: {
   ruleVersion?: RuleVersion | null;
   startDate?: string | null;
   endDate?: string | null;
+  db?: typeof prisma | import("@prisma/client").Prisma.TransactionClient;
 }): Promise<Record<string, AttendanceMetricsResult>> {
   const output: Record<string, AttendanceMetricsResult> = {};
   if (!opts.enrollmentIds.length) return output;
 
+  const db = opts.db ?? prisma;
   const rawCfg =
     opts.ruleVersion && typeof opts.ruleVersion.config === "object" && opts.ruleVersion.config
       ? (opts.ruleVersion.config as Record<string, unknown>)
       : {};
   const cfg = { ...defaultRuleConfig(), ...rawCfg };
 
-  const odCounts = Boolean(cfg.od_counts_as_present ?? true);
+  const odCounts = parseBooleanConfig(cfg.od_counts_as_present, true);
   const exemptedTreatment = String(cfg.exempted_treatment ?? "EXCLUDE_FROM_DENOMINATOR");
   const roundingMode = String(cfg.rounding_mode ?? "HALF_UP");
-  const precision = Number(cfg.rounding_precision ?? 2);
+  const precision = Math.min(4, Math.max(0, Number(cfg.rounding_precision ?? 2) || 2));
   const minReqPct = new Decimal(String(cfg.min_required_percentage ?? "75.00"));
   const attInternalMax = new Decimal(String(cfg.attendance_internal_max ?? "5.00"));
 
-  const sessions = await prisma.attendanceSession.findMany({
+  const sessions = await db.attendanceSession.findMany({
     where: {
       class_section_id: opts.classSectionId,
       ...(opts.subjectId ? { subject_id: opts.subjectId } : {}),
@@ -169,14 +211,18 @@ export async function calculateBulkAttendanceMetrics(opts: {
     },
   });
 
-  const activeDates = Array.from(
-    new Set(sessions.filter((s) => s.status !== "CANCELLED").map((s) => s.academic_date))
+  const conductedDates = Array.from(
+    new Set(
+      sessions
+        .filter((s) => s.status === "SUBMITTED" || s.status === "LOCKED")
+        .map((s) => s.academic_date)
+    )
   );
   const holidaysByDate = await preloadHolidaysByDate({
     universityId: opts.universityId,
     departmentId: opts.departmentId,
     classSectionId: opts.classSectionId,
-    dates: activeDates,
+    dates: conductedDates,
   });
 
   const validSessions = [];
@@ -185,6 +231,9 @@ export async function calculateBulkAttendanceMetrics(opts: {
   for (const sess of sessions) {
     if (sess.status === "CANCELLED") {
       cancelledExcluded += 1;
+      continue;
+    }
+    if (sess.status !== "SUBMITTED" && sess.status !== "LOCKED") {
       continue;
     }
     const dayHolidays = holidaysByDate.get(sess.academic_date) ?? [];
@@ -200,7 +249,7 @@ export async function calculateBulkAttendanceMetrics(opts: {
   for (const eid of opts.enrollmentIds) recordsByEnr.set(eid, new Map());
 
   if (validSessionIds.length) {
-    const records = await prisma.studentAttendance.findMany({
+    const records = await db.studentAttendance.findMany({
       where: {
         student_enrollment_id: { in: opts.enrollmentIds },
         attendance_session_id: { in: validSessionIds },
@@ -243,13 +292,13 @@ export async function calculateBulkAttendanceMetrics(opts: {
     }
 
     let pctStr: string | null = null;
-    let internalMarksStr = "0.00";
+    let internalMarksStr = new Decimal(0).toFixed(precision);
     let isEligible: boolean | null = null;
 
     if (eligibleConducted > 0) {
       const rawPct = new Decimal(eligibleAttended).div(eligibleConducted).mul(100);
       const pct = applyRounding(rawPct, roundingMode, precision);
-      const rawMarks = pct.div(100).mul(attInternalMax);
+      const rawMarks = new Decimal(eligibleAttended).div(eligibleConducted).mul(attInternalMax);
       const internalMarks = applyRounding(rawMarks, roundingMode, precision);
       pctStr = pct.toFixed(precision);
       internalMarksStr = internalMarks.toFixed(precision);

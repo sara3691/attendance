@@ -12,7 +12,7 @@ import {
   RoleChoices,
 } from "../accounts/permissions.js";
 import { AuditAction, recordAuditLog } from "../audit/audit.service.js";
-import { reviewSubstituteRequest } from "./substitutions.service.js";
+import { reviewSubstituteRequest, validateSubstituteEligibility } from "./substitutions.service.js";
 
 const subCreateSchema = z.object({
   proposed_substitute: z.string().uuid(),
@@ -163,7 +163,15 @@ export async function substitutionsRoutes(app: FastifyInstance) {
 
     const session = await prisma.timetableSession.findUnique({
       where: { id: body.timetable_session },
-      include: { timetable_version: true },
+      include: {
+        timetable_version: {
+          include: {
+            class_section: {
+              include: { semester: true, course: { include: { department: true } } },
+            },
+          },
+        },
+      },
     });
     if (!session) throw new NotFoundError("Timetable session not found.");
     if (session.timetable_version.status !== "PUBLISHED") {
@@ -181,11 +189,14 @@ export async function substitutionsRoutes(app: FastifyInstance) {
         "You can only request a substitute for your own scheduled timetable session."
       );
     }
-    if (session.staff_id === body.proposed_substitute) {
-      throw new ValidationError({
-        proposed_substitute: "Proposed substitute must be a different staff member.",
-      });
-    }
+
+    await validateSubstituteEligibility({
+      proposedSubstituteId: body.proposed_substitute,
+      requestingStaffId: staffProfile.id,
+      requestingUniversityId: staffProfile.university_id,
+      timetableSession: session,
+      academicDate: body.academic_date,
+    });
 
     const obj = await prisma.substituteRequest.create({
       data: {

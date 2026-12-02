@@ -2,10 +2,22 @@ import { apiClient } from "@/services/api";
 import type { PaginatedResponse } from "@/types/academics";
 import type { AttendanceSession, AttendanceStatusType } from "@/types/attendance";
 
-export async function listAttendanceSessions() {
+export async function listAttendanceSessionsPaginated(params?: {
+  page?: number;
+  page_size?: number;
+  class_section?: string;
+  status?: string;
+  academic_date?: string;
+}) {
   const { data } = await apiClient.get<PaginatedResponse<AttendanceSession>>(
-    "/attendance/sessions/"
+    "/attendance/sessions/",
+    { params: { page_size: 25, ...params } }
   );
+  return data;
+}
+
+export async function listAttendanceSessions() {
+  const data = await listAttendanceSessionsPaginated({ page_size: 100 });
   return data.results;
 }
 
@@ -15,6 +27,21 @@ export async function openAttendanceSession(payload: {
 }) {
   const { data } = await apiClient.post<AttendanceSession>(
     "/attendance/sessions/open/",
+    payload
+  );
+  return data;
+}
+
+export async function openExtraAttendanceSession(payload: {
+  class_section: string;
+  subject: string;
+  period_number: number;
+  start_time: string;
+  end_time: string;
+  academic_date?: string;
+}) {
+  const { data } = await apiClient.post<AttendanceSession>(
+    "/attendance/sessions/open-extra/",
     payload
   );
   return data;

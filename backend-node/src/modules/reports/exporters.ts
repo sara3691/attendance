@@ -12,7 +12,7 @@ function escapeCsvField(val: string): string {
 
 export function exportReportCsv(report: GeneratedReport): Buffer {
   const lines: string[] = [];
-  lines.push(report.columns.map(escapeCsvField).join(","));
+  lines.push(report.columns.map((c) => escapeCsvField(sanitizeExcelCell(c))).join(","));
   for (const row of report.rows) {
     lines.push(
       report.columns.map((c) => escapeCsvField(sanitizeExcelCell(row[c] ?? ""))).join(",")

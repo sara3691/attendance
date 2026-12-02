@@ -38,11 +38,17 @@ export function userHasAnyRole(
 export function getScopedUniversityIds(user: AuthenticatedUser): Set<string> | null {
   if (isSuperAdmin(user)) return null;
   const active = user.role_assignments.filter((a) => a.is_active);
-  if (active.some((a) => a.role === RoleChoices.UNIVERSITY_ADMIN && !a.university_id)) {
-    return null;
+  const univAdminRoles = active.filter((a) => a.role === RoleChoices.UNIVERSITY_ADMIN);
+  if (univAdminRoles.length > 0) {
+    if (univAdminRoles.some((a) => !a.university_id)) return null;
+    return new Set(
+      univAdminRoles.map((a) => a.university_id).filter((id): id is string => Boolean(id))
+    );
   }
+  const deptAdminRoles = active.filter((a) => a.role === RoleChoices.DEPARTMENT_ADMIN);
+  const relevant = deptAdminRoles.length > 0 ? deptAdminRoles : active;
   return new Set(
-    active.map((a) => a.university_id).filter((id): id is string => Boolean(id))
+    relevant.map((a) => a.university_id).filter((id): id is string => Boolean(id))
   );
 }
 
@@ -51,10 +57,11 @@ export function getScopedDepartmentIds(user: AuthenticatedUser): Set<string> | n
   if (roles.has(RoleChoices.SUPER_ADMIN) || roles.has(RoleChoices.UNIVERSITY_ADMIN)) {
     return null;
   }
+  const active = user.role_assignments.filter((a) => a.is_active);
+  const deptAdminRoles = active.filter((a) => a.role === RoleChoices.DEPARTMENT_ADMIN);
+  const relevant = deptAdminRoles.length > 0 ? deptAdminRoles : active;
   return new Set(
-    user.role_assignments
-      .filter((a) => a.is_active && Boolean(a.department_id))
-      .map((a) => a.department_id!)
+    relevant.filter((a) => Boolean(a.department_id)).map((a) => a.department_id!)
   );
 }
 

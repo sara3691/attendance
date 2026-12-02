@@ -18,7 +18,9 @@ export function UsersPage() {
   const usersQuery = useQuery({
     queryKey: ["users"],
     queryFn: async () => {
-      const { data } = await apiClient.get<PaginatedResponse<AuthUser>>("/auth/users/");
+      const { data } = await apiClient.get<PaginatedResponse<AuthUser>>("/auth/users/", {
+        params: { page_size: 200 },
+      });
       return data.results;
     },
   });
@@ -37,6 +39,10 @@ export function UsersPage() {
 
   const [resetTarget, setResetTarget] = useState<{ id: string; username: string } | null>(null);
   const [resetPassword, setResetPassword] = useState("");
+
+  const filteredDepts = (departments.data || []).filter(
+    (d) => !form.university_id || d.university === form.university_id
+  );
 
   const mut = useMutation({
     mutationFn: async () => {
@@ -94,7 +100,18 @@ export function UsersPage() {
             <div><Label>Password (min 10 chars)</Label><Input type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} /></div>
             <div>
               <Label>Role</Label>
-              <Select className="mt-1" value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value as UserRole })}>
+              <Select
+                className="mt-1"
+                value={form.role}
+                onChange={(e) => {
+                  const nextRole = e.target.value as UserRole;
+                  setForm({
+                    ...form,
+                    role: nextRole,
+                    department_id: nextRole === "DEPARTMENT_ADMIN" ? form.department_id : "",
+                  });
+                }}
+              >
                 <option value="UNIVERSITY_ADMIN">University Admin</option>
                 <option value="DEPARTMENT_ADMIN">Department Admin</option>
                 <option value="TEACHING_STAFF">Teaching Staff</option>
@@ -102,8 +119,14 @@ export function UsersPage() {
             </div>
             <div>
               <Label>University Scope</Label>
-              <Select className="mt-1" value={form.university_id} onChange={(e) => setForm({ ...form, university_id: e.target.value })}>
-                <option value="">Global / Unscoped</option>
+              <Select
+                className="mt-1"
+                value={form.university_id}
+                onChange={(e) =>
+                  setForm({ ...form, university_id: e.target.value, department_id: "" })
+                }
+              >
+                <option value="">Select university...</option>
                 {(universities.data || []).map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
               </Select>
             </div>
@@ -112,7 +135,7 @@ export function UsersPage() {
                 <Label>Department Scope</Label>
                 <Select className="mt-1" value={form.department_id} onChange={(e) => setForm({ ...form, department_id: e.target.value })}>
                   <option value="">Select department...</option>
-                  {(departments.data || []).map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+                  {filteredDepts.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
                 </Select>
               </div>
             )}

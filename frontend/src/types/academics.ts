@@ -83,6 +83,7 @@ export interface StaffProfile {
   designation: string;
   phone: string;
   is_active: boolean;
+  roles?: string[];
 }
 
 export interface StudentEnrollment {
@@ -153,6 +154,29 @@ export interface ExcelImportJob {
   row_errors: ExcelImportRowPreview[];
   created_at: string;
   completed_at: string | null;
+}
+
+export interface StudentEnrollmentRequest {
+  id: string;
+  university: string;
+  department: string;
+  class_section: string;
+  class_section_label: string;
+  requested_by_name: string;
+  registration_number: string;
+  full_name: string;
+  roll_number: string;
+  email: string;
+  phone: string;
+  date_of_birth: string | null;
+  guardian_name: string;
+  reason: string;
+  status: "PENDING" | "APPROVED" | "REJECTED";
+  reviewed_by_name: string | null;
+  reviewed_at: string | null;
+  review_remarks: string;
+  created_enrollment_id: string | null;
+  created_at: string;
 }
 
 export interface ExcelPreviewResponse {

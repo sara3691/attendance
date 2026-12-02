@@ -6,23 +6,26 @@ import { prisma } from "../../db/prisma.js";
 import {
   getScopedDepartmentIds,
   getScopedUniversityIds,
+  getUserRoles,
   requireDepartmentAdminOrAbove,
   requireTeachingStaffOrAbove,
   requireUniversityAdmin,
+  RoleChoices,
 } from "../accounts/permissions.js";
+import { isValidCalendarDate } from "../../common/timezone.js";
 import { AuditAction, recordAuditLog } from "../audit/audit.service.js";
 
 const courseCreateSchema = z.object({
   department: z.string().uuid(),
-  name: z.string().min(1).max(150),
-  code: z.string().min(1).max(32),
+  name: z.string().trim().min(1).max(150),
+  code: z.string().trim().min(1).max(32),
   duration_years: z.number().int().min(1).default(3),
   is_active: z.boolean().optional().default(true),
 });
 
 const ayCreateSchema = z.object({
   university: z.string().uuid(),
-  name: z.string().min(1).max(64),
+  name: z.string().trim().min(1).max(64),
   start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   is_current: z.boolean().optional().default(false),
@@ -31,7 +34,7 @@ const ayCreateSchema = z.object({
 
 const semesterCreateSchema = z.object({
   academic_year: z.string().uuid(),
-  name: z.string().min(1).max(64),
+  name: z.string().trim().min(1).max(64),
   number: z.number().int().min(1),
   start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
@@ -42,7 +45,7 @@ const semesterCreateSchema = z.object({
 const classCreateSchema = z.object({
   course: z.string().uuid(),
   semester: z.string().uuid(),
-  name: z.string().min(1).max(64),
+  name: z.string().trim().min(1).max(64),
   room_code: z.string().max(32).optional().default(""),
   is_active: z.boolean().optional().default(true),
 });
@@ -54,11 +57,20 @@ export async function academicsRoutes(app: FastifyInstance) {
     const q = request.query as { department?: string };
     const univIds = getScopedUniversityIds(request.user!);
     const deptIds = getScopedDepartmentIds(request.user!);
+    if (q.department && deptIds !== null && !deptIds.has(q.department)) {
+      throw new PermissionDeniedError("Cannot view courses from another department.");
+    }
     const where = {
       is_deleted: false,
-      ...(univIds !== null ? { department: { university_id: { in: Array.from(univIds) } } } : {}),
-      ...(deptIds !== null ? { department_id: { in: Array.from(deptIds) } } : {}),
-      ...(q.department ? { department_id: q.department } : {}),
+      department: {
+        is_deleted: false,
+        ...(univIds !== null ? { university_id: { in: Array.from(univIds) } } : {}),
+      },
+      ...(q.department
+        ? { department_id: q.department }
+        : deptIds !== null
+          ? { department_id: { in: Array.from(deptIds) } }
+          : {}),
     };
     const [count, rows] = await Promise.all([
       prisma.course.count({ where }),
@@ -184,6 +196,9 @@ export async function academicsRoutes(app: FastifyInstance) {
 
   app.post("/academic-years/", { preHandler: [requireUniversityAdmin] }, async (request, reply) => {
     const body = ayCreateSchema.parse(request.body);
+    if (!isValidCalendarDate(body.start_date) || !isValidCalendarDate(body.end_date)) {
+      throw new ValidationError("Start and end dates must be valid calendar dates.");
+    }
     if (body.end_date <= body.start_date) {
       throw new ValidationError({ end_date: "End date must be after start date." });
     }
@@ -191,6 +206,10 @@ export async function academicsRoutes(app: FastifyInstance) {
     if (univIds !== null && !univIds.has(body.university)) {
       throw new PermissionDeniedError("Cannot create academic year outside your assigned university.");
     }
+    const univ = await prisma.university.findFirst({
+      where: { id: body.university, is_deleted: false },
+    });
+    if (!univ) throw new NotFoundError("University not found.");
     const obj = await prisma.$transaction(async (tx) => {
       if (body.is_current) {
         await tx.academicYear.updateMany({
@@ -275,6 +294,9 @@ export async function academicsRoutes(app: FastifyInstance) {
 
   app.post("/semesters/", { preHandler: [requireUniversityAdmin] }, async (request, reply) => {
     const body = semesterCreateSchema.parse(request.body);
+    if (!isValidCalendarDate(body.start_date) || !isValidCalendarDate(body.end_date)) {
+      throw new ValidationError("Start and end dates must be valid calendar dates.");
+    }
     if (body.end_date <= body.start_date) {
       throw new ValidationError({ end_date: "End date must be after start date." });
     }
@@ -291,17 +313,40 @@ export async function academicsRoutes(app: FastifyInstance) {
         "Semester dates must fall within the parent Academic Year boundaries."
       );
     }
-    const obj = await prisma.semester.create({
-      data: {
-        academic_year_id: ay.id,
-        name: body.name.trim(),
-        number: body.number,
-        start_date: body.start_date,
-        end_date: body.end_date,
-        is_current: body.is_current,
-        is_active: body.is_active,
-      },
-      include: { academic_year: { select: { name: true } } },
+    const obj = await prisma.$transaction(async (tx) => {
+      if (body.is_current) {
+        await tx.semester.updateMany({
+          where: {
+            academic_year: { university_id: ay.university_id },
+            is_current: true,
+            is_deleted: false,
+          },
+          data: { is_current: false },
+        });
+      }
+      const created = await tx.semester.create({
+        data: {
+          academic_year_id: ay.id,
+          name: body.name.trim(),
+          number: body.number,
+          start_date: body.start_date,
+          end_date: body.end_date,
+          is_current: body.is_current,
+          is_active: body.is_active,
+        },
+        include: { academic_year: { select: { name: true } } },
+      });
+      await recordAuditLog({
+        actorId: request.user!.id,
+        universityId: ay.university_id,
+        action: AuditAction.CREATE,
+        entityType: "Semester",
+        entityId: created.id,
+        afterState: { name: created.name, number: created.number, is_current: created.is_current },
+        request,
+        tx,
+      });
+      return created;
     });
     return reply.status(201).send({
       id: obj.id,
@@ -321,17 +366,31 @@ export async function academicsRoutes(app: FastifyInstance) {
   app.get("/classes/", { preHandler: [requireTeachingStaffOrAbove] }, async (request) => {
     const { page, pageSize, skip, take } = parsePagination(request);
     const q = request.query as { semester?: string; course?: string };
+    const roles = getUserRoles(request.user!);
     const univIds = getScopedUniversityIds(request.user!);
     const deptIds = getScopedDepartmentIds(request.user!);
-    const where = {
+    const where: Record<string, unknown> = {
       is_deleted: false,
-      ...(univIds !== null
-        ? { course: { department: { university_id: { in: Array.from(univIds) } } } }
-        : {}),
-      ...(deptIds !== null ? { course: { department_id: { in: Array.from(deptIds) } } } : {}),
+      course: {
+        is_deleted: false,
+        department: {
+          is_deleted: false,
+          ...(univIds !== null ? { university_id: { in: Array.from(univIds) } } : {}),
+        },
+        ...(deptIds !== null ? { department_id: { in: Array.from(deptIds) } } : {}),
+      },
       ...(q.semester ? { semester_id: q.semester } : {}),
       ...(q.course ? { course_id: q.course } : {}),
     };
+    if (roles.size === 1 && roles.has(RoleChoices.TEACHING_STAFF)) {
+      where.staff_assignments = {
+        some: {
+          staff: { user_id: request.user!.id, is_deleted: false, is_active: true },
+          is_active: true,
+          is_deleted: false,
+        },
+      };
+    }
     const [count, rows] = await Promise.all([
       prisma.classSection.count({ where }),
       prisma.classSection.findMany({
@@ -438,16 +497,25 @@ export async function academicsRoutes(app: FastifyInstance) {
       where: {
         id: pk,
         is_deleted: false,
-        ...(univIds !== null
-          ? { course: { department: { university_id: { in: Array.from(univIds) } } } }
-          : {}),
-        ...(deptIds !== null ? { course: { department_id: { in: Array.from(deptIds) } } } : {}),
+        course: {
+          ...(univIds !== null ? { department: { university_id: { in: Array.from(univIds) } } } : {}),
+          ...(deptIds !== null ? { department_id: { in: Array.from(deptIds) } } : {}),
+        },
       },
+      include: { course: { include: { department: true } } },
     });
     if (!existing) throw new NotFoundError("Class section not found.");
     await prisma.classSection.update({
       where: { id: existing.id },
       data: { is_deleted: true, deleted_at: new Date(), deleted_by_id: request.user!.id },
+    });
+    await recordAuditLog({
+      actorId: request.user!.id,
+      universityId: existing.course.department.university_id,
+      action: AuditAction.DELETE,
+      entityType: "ClassSection",
+      entityId: existing.id,
+      request,
     });
     return reply.status(204).send();
   });

@@ -19,20 +19,23 @@ model User {
   failed_login_attempts Int       @default(0)
   locked_until          DateTime?
   last_login            DateTime?
+  password_changed_at   DateTime?
   created_at            DateTime  @default(now())
   updated_at            DateTime  @updatedAt
 
-  role_assignments       RoleAssignment[]
-  sessions               UserSession[]
-  staff_profile          StaffProfile?
-  student_profile        Student?
-  audit_logs             AuditLog[]
-  notifications          Notification[]
-  reviewed_leaves        LeaveRequest[]            @relation("LeaveReviewer")
-  approved_substitutions SubstituteApproval[]      @relation("SubstituteApprover")
-  attendance_corrections AttendanceCorrectionLog[] @relation("AttendanceCorrector")
-  mark_corrections       MarkCorrectionLog[]       @relation("MarkCorrector")
-  excel_import_jobs      ExcelImportJob[]
+  role_assignments           RoleAssignment[]
+  sessions                   UserSession[]
+  staff_profile              StaffProfile?
+  student_profile            Student?
+  audit_logs                 AuditLog[]
+  notifications              Notification[]
+  reviewed_leaves            LeaveRequest[]              @relation("LeaveReviewer")
+  approved_substitutions     SubstituteApproval[]        @relation("SubstituteApprover")
+  attendance_corrections     AttendanceCorrectionLog[]   @relation("AttendanceCorrector")
+  mark_corrections           MarkCorrectionLog[]         @relation("MarkCorrector")
+  excel_import_jobs          ExcelImportJob[]
+  enrollment_requests        StudentEnrollmentRequest[]  @relation("EnrollRequester")
+  reviewed_enrollment_reqs   StudentEnrollmentRequest[]  @relation("EnrollReviewer")
 
   @@index([created_at])
   @@map("accounts_user")
@@ -104,10 +107,11 @@ model University {
   students           Student[]
   timetable_config   TimetableConfiguration?
   period_templates   PeriodTemplate[]
-  saturday_overrides SaturdayOverride[]
-  holidays           Holiday[]
-  academic_rules     AcademicRule[]
-  import_jobs        ExcelImportJob[]
+  saturday_overrides  SaturdayOverride[]
+  holidays            Holiday[]
+  academic_rules      AcademicRule[]
+  import_jobs         ExcelImportJob[]
+  enrollment_requests StudentEnrollmentRequest[]
 
   @@index([is_deleted])
   @@map("university_university")
@@ -125,13 +129,15 @@ model Department {
   created_at    DateTime  @default(now())
   updated_at    DateTime  @updatedAt
 
-  university    University       @relation(fields: [university_id], references: [id], onDelete: Restrict)
-  courses       Course[]
-  staff_members StaffProfile[]
-  students      Student[]
-  subjects      Subject[]
-  holidays      Holiday[]
-  import_jobs   ExcelImportJob[]
+  university          University                 @relation(fields: [university_id], references: [id], onDelete: Restrict)
+  courses             Course[]
+  staff_members       StaffProfile[]
+  students            Student[]
+  subjects            Subject[]
+  saturday_overrides  SaturdayOverride[]
+  holidays            Holiday[]
+  import_jobs         ExcelImportJob[]
+  enrollment_requests StudentEnrollmentRequest[]
 
   @@index([university_id])
   @@index([is_deleted])
@@ -231,8 +237,8 @@ model ClassSection {
   created_at    DateTime  @default(now())
   updated_at    DateTime  @updatedAt
 
-  course              Course                    @relation(fields: [course_id], references: [id], onDelete: Restrict)
-  semester            Semester                  @relation(fields: [semester_id], references: [id], onDelete: Restrict)
+  course              Course                     @relation(fields: [course_id], references: [id], onDelete: Restrict)
+  semester            Semester                   @relation(fields: [semester_id], references: [id], onDelete: Restrict)
   enrollments         StudentEnrollment[]
   staff_assignments   StaffSubjectAssignment[]
   timetable_versions  TimetableVersion[]
@@ -242,6 +248,7 @@ model ClassSection {
   rule_assignments    RuleAssignment[]
   assessment_cycles   InternalAssessmentCycle[]
   import_jobs         ExcelImportJob[]
+  enrollment_requests StudentEnrollmentRequest[]
 
   @@index([course_id])
   @@index([semester_id])
@@ -273,8 +280,9 @@ model StaffProfile {
   substitute_requests_sent   SubstituteRequest[]      @relation("SubReqSent")
   substitute_requests_recv   SubstituteRequest[]      @relation("SubReqRecv")
   substitute_approvals       SubstituteApproval[]
-  scheduled_attendance       AttendanceSession[]      @relation("AttScheduled")
-  marked_attendance_sessions AttendanceSession[]      @relation("AttMarkedBy")
+  scheduled_attendance       AttendanceSession[]        @relation("AttScheduled")
+  marked_attendance_sessions AttendanceSession[]        @relation("AttMarkedBy")
+  enrollment_requests        StudentEnrollmentRequest[]
 
   @@index([university_id])
   @@index([department_id])
@@ -343,6 +351,42 @@ model StudentEnrollment {
   @@index([status])
   @@index([is_deleted])
   @@map("students_enrollment")
+}
+
+model StudentEnrollmentRequest {
+  id                    String    @id @default(uuid())
+  university_id         String
+  department_id         String
+  class_section_id      String
+  requested_by_user_id  String
+  requested_by_staff_id String?
+  registration_number   String
+  full_name             String
+  roll_number           String    @default("")
+  email                 String    @default("")
+  phone                 String    @default("")
+  date_of_birth         String?
+  guardian_name         String    @default("")
+  reason                String
+  status                String    @default("PENDING")
+  reviewed_by_id        String?
+  reviewed_at           DateTime?
+  review_remarks        String    @default("")
+  created_enrollment_id String?
+  created_at            DateTime  @default(now())
+  updated_at            DateTime  @updatedAt
+
+  university         University    @relation(fields: [university_id], references: [id], onDelete: Restrict)
+  department         Department    @relation(fields: [department_id], references: [id], onDelete: Restrict)
+  class_section      ClassSection  @relation(fields: [class_section_id], references: [id], onDelete: Restrict)
+  requested_by_user  User          @relation("EnrollRequester", fields: [requested_by_user_id], references: [id], onDelete: Restrict)
+  requested_by_staff StaffProfile? @relation(fields: [requested_by_staff_id], references: [id], onDelete: SetNull)
+  reviewed_by        User?         @relation("EnrollReviewer", fields: [reviewed_by_id], references: [id], onDelete: SetNull)
+
+  @@index([university_id, department_id])
+  @@index([class_section_id, status])
+  @@index([requested_by_user_id])
+  @@map("students_enrollment_request")
 }
 
 model Subject {
@@ -489,23 +533,25 @@ model TimetableSession {
 }
 
 model SaturdayOverride {
-  id                        String   @id @default(uuid())
-  university_id             String
-  academic_date             String
-  class_section_id          String?
-  mode                      String
-  follow_weekday            Int?
+  id                          String   @id @default(uuid())
+  university_id               String
+  department_id               String?
+  academic_date               String
+  class_section_id            String?
+  mode                        String
+  follow_weekday              Int?
   custom_timetable_version_id String?
-  reason                    String   @default("")
-  created_by_id             String?
-  created_at                DateTime @default(now())
-  updated_at                DateTime @updatedAt
+  reason                      String   @default("")
+  created_by_id               String?
+  created_at                  DateTime @default(now())
+  updated_at                  DateTime @updatedAt
 
   university               University        @relation(fields: [university_id], references: [id], onDelete: Restrict)
+  department               Department?       @relation(fields: [department_id], references: [id], onDelete: Restrict)
   class_section            ClassSection?     @relation(fields: [class_section_id], references: [id], onDelete: Restrict)
   custom_timetable_version TimetableVersion? @relation(fields: [custom_timetable_version_id], references: [id], onDelete: Restrict)
 
-  @@unique([university_id, academic_date, class_section_id])
+  @@index([university_id, academic_date])
   @@index([academic_date])
   @@map("timetable_saturday_override")
 }
@@ -765,6 +811,7 @@ model AssessmentTest {
   id             String   @id @default(uuid())
   cycle_id       String
   test_number    Int
+  test_type      String   @default("INTERNAL")
   name           String
   max_marks      Decimal
   conducted_date String?
@@ -828,6 +875,8 @@ model FinalizedResult {
   best_of_two_percentage    Decimal?
   selected_test_number      Int?
   assessment_internal_marks Decimal
+  model_exam_percentage     Decimal?
+  model_internal_marks      Decimal  @default(0)
   total_internal_marks      Decimal
   calculation_snapshot      Json
   finalized_by_id           String
@@ -889,20 +938,22 @@ model ExcelImportJob {
 }
 
 model AuditLog {
-  id           String   @id @default(uuid())
-  actor_id     String?
-  action       String
-  entity_type  String
-  entity_id    String
-  before_state Json?
-  after_state  Json?
-  reason       String   @default("")
-  ip_address   String?
-  request_id   String   @default("")
-  created_at   DateTime @default(now())
+  id            String   @id @default(uuid())
+  actor_id      String?
+  university_id String?
+  action        String
+  entity_type   String
+  entity_id     String
+  before_state  Json?
+  after_state   Json?
+  reason        String   @default("")
+  ip_address    String?
+  request_id    String   @default("")
+  created_at    DateTime @default(now())
 
   actor User? @relation(fields: [actor_id], references: [id], onDelete: SetNull)
 
+  @@index([university_id])
   @@index([action])
   @@index([entity_type])
   @@index([entity_id])

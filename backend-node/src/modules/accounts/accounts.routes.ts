@@ -1,9 +1,15 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { env } from "../../config/env.js";
-import { AuthenticationError, NotFoundError, PermissionDeniedError } from "../../common/errors.js";
+import {
+  AuthenticationError,
+  NotFoundError,
+  PermissionDeniedError,
+  ValidationError,
+} from "../../common/errors.js";
 import { buildPaginatedResponse, parsePagination } from "../../common/pagination.js";
 import { prisma } from "../../db/prisma.js";
+import { AuditAction, recordAuditLog } from "../audit/audit.service.js";
 import { generateCsrfToken } from "./auth.plugin.js";
 import {
   adminResetUserPassword,
@@ -12,9 +18,8 @@ import {
   createUserWithRole,
   findUserByIdentifierCaseInsensitive,
   issueJwtPair,
-  LOCKOUT_DURATION_MINUTES,
-  MAX_FAILED_LOGIN_ATTEMPTS,
   logoutSession,
+  recordFailedLoginAttempt,
   refreshJwtPair,
   serializeUserList,
   serializeUserMe,
@@ -40,9 +45,9 @@ const changePasswordSchema = z.object({
 });
 
 const userCreateSchema = z.object({
-  email: z.string().email(),
-  username: z.string().min(1).max(64),
-  full_name: z.string().min(1).max(150),
+  email: z.string().trim().email(),
+  username: z.string().trim().min(1).max(64),
+  full_name: z.string().trim().min(1).max(150),
   password: z.string().min(10),
   role: z
     .enum([
@@ -160,27 +165,23 @@ export async function accountsRoutes(app: FastifyInstance) {
         );
       }
       if (!user || !user.is_active || !(await verifyPassword(user.password, body.password))) {
-        if (user) {
-          const nextAttempts = user.failed_login_attempts + 1;
-          await prisma.user.update({
-            where: { id: user.id },
-            data: {
-              failed_login_attempts: nextAttempts,
-              locked_until:
-                nextAttempts >= MAX_FAILED_LOGIN_ATTEMPTS
-                  ? new Date(Date.now() + LOCKOUT_DURATION_MINUTES * 60 * 1000)
-                  : user.locked_until,
-            },
-          });
+        if (user && user.is_active) {
+          await recordFailedLoginAttempt(user);
         }
         throw new AuthenticationError("No active account found with the given credentials.");
       }
-      if (user.failed_login_attempts > 0 || user.locked_until) {
-        await prisma.user.update({
-          where: { id: user.id },
-          data: { failed_login_attempts: 0, locked_until: null, last_login: new Date() },
-        });
-      }
+      await prisma.user.update({
+        where: { id: user.id },
+        data: { failed_login_attempts: 0, locked_until: null, last_login: new Date() },
+      });
+      await recordAuditLog({
+        actorId: user.id,
+        action: AuditAction.LOGIN,
+        entityType: "User",
+        entityId: user.id,
+        afterState: { method: "jwt" },
+        request,
+      });
       return issueJwtPair(user.id);
     }
   );
@@ -198,7 +199,7 @@ export async function accountsRoutes(app: FastifyInstance) {
       univIds !== null
         ? {
             role_assignments: {
-              some: { university_id: { in: Array.from(univIds) } },
+              some: { is_active: true, university_id: { in: Array.from(univIds) } },
             },
           }
         : {};
@@ -216,7 +217,15 @@ export async function accountsRoutes(app: FastifyInstance) {
 
     return buildPaginatedResponse({
       count,
-      results: users.map(serializeUserList),
+      results: users.map((u) => {
+        const serialized = serializeUserList(u);
+        if (univIds !== null) {
+          serialized.role_assignments = serialized.role_assignments.filter(
+            (ra) => ra.is_active && ra.university_id && univIds.has(ra.university_id)
+          );
+        }
+        return serialized;
+      }),
       page,
       pageSize,
       request,
@@ -234,7 +243,42 @@ export async function accountsRoutes(app: FastifyInstance) {
         throw new PermissionDeniedError("Cannot create users outside your assigned university.");
       }
     }
+    if (body.university_id) {
+      const univ = await prisma.university.findFirst({
+        where: { id: body.university_id, is_deleted: false },
+      });
+      if (!univ) throw new NotFoundError("Selected university not found.");
+    }
+    if (
+      (body.role === RoleChoices.DEPARTMENT_ADMIN || body.role === RoleChoices.TEACHING_STAFF) &&
+      !body.department_id
+    ) {
+      throw new ValidationError({
+        department_id: `department_id is required for ${body.role} accounts.`,
+      });
+    }
+    if (body.department_id) {
+      const dept = await prisma.department.findFirst({
+        where: { id: body.department_id, is_deleted: false },
+      });
+      if (!dept) throw new NotFoundError("Selected department not found.");
+      if (body.university_id && dept.university_id !== body.university_id) {
+        throw new ValidationError({
+          department_id: "Selected department does not belong to the chosen university.",
+        });
+      }
+    }
+
     const user = await createUserWithRole(body);
+    await recordAuditLog({
+      actorId: request.user!.id,
+      universityId: body.university_id ?? null,
+      action: AuditAction.CREATE,
+      entityType: "User",
+      entityId: user.id,
+      afterState: { username: user.username, role: body.role },
+      request,
+    });
     return reply.status(201).send(serializeUserList(user));
   });
 

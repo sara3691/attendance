@@ -16,34 +16,44 @@ import {
   cancelAttendanceSession,
   correctAttendanceRecords,
   openAttendanceSession,
+  openExtraAttendanceSession,
   submitAttendanceSession,
 } from "./attendance.service.js";
 
-const statusEnum = z.enum(["PRESENT", "ABSENT", "OD", "EXEMPTED", "PENDING"]);
+const submitStatusEnum = z.enum(["PRESENT", "ABSENT", "OD", "EXEMPTED"]);
 
 const openSchema = z.object({
   timetable_session: z.string().uuid(),
   academic_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
 });
 
+const openExtraSchema = z.object({
+  class_section: z.string().uuid(),
+  subject: z.string().uuid(),
+  period_number: z.number().int().min(1).max(20),
+  start_time: z.string().regex(/^\d{2}:\d{2}(:\d{2})?$/),
+  end_time: z.string().regex(/^\d{2}:\d{2}(:\d{2})?$/),
+  academic_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+});
+
 const recordInputSchema = z.object({
   student_enrollment: z.string().uuid(),
-  status: statusEnum,
+  status: submitStatusEnum,
   remarks: z.string().optional().default(""),
 });
 
 const submitSchema = z.object({
-  records: z.array(recordInputSchema),
+  records: z.array(recordInputSchema).min(1),
   lock_immediately: z.boolean().optional().default(true),
 });
 
 const correctSchema = z.object({
-  reason: z.string().min(3),
-  corrections: z.array(recordInputSchema),
+  reason: z.string().trim().min(3),
+  corrections: z.array(recordInputSchema).min(1),
 });
 
 const cancelSchema = z.object({
-  cancellation_reason: z.string().min(3),
+  cancellation_reason: z.string().trim().min(3),
 });
 
 const attendanceInclude = {
@@ -75,6 +85,7 @@ function serializeAttendanceSession(s: AttendanceWithIncludes) {
     id: s.id,
     timetable_session: s.timetable_session_id,
     timetable_version: s.timetable_version_id,
+    is_extra_session: s.timetable_session_id === null,
     class_section: s.class_section_id,
     class_section_label: `${s.class_section.course.code} ${s.class_section.name}`,
     subject: s.subject_id,
@@ -113,23 +124,31 @@ function serializeAttendanceSession(s: AttendanceWithIncludes) {
   };
 }
 
-function buildAttendanceScopeWhere(user: NonNullable<import("fastify").FastifyRequest["user"]>) {
+function buildAttendanceScopeWhere(
+  user: NonNullable<import("fastify").FastifyRequest["user"]>
+): Prisma.AttendanceSessionWhereInput {
   const roles = getUserRoles(user);
   if (roles.size === 1 && roles.has(RoleChoices.TEACHING_STAFF)) {
     return {
       OR: [
-        { scheduled_staff: { user_id: user.id } },
-        { marked_by_staff: { user_id: user.id } },
+        { scheduled_staff: { user_id: user.id, is_active: true, is_deleted: false } },
+        { marked_by_staff: { user_id: user.id, is_active: true, is_deleted: false } },
         {
           class_section: {
             staff_assignments: {
-              some: { staff: { user_id: user.id }, is_active: true, is_deleted: false },
+              some: {
+                staff: { user_id: user.id, is_active: true, is_deleted: false },
+                is_active: true,
+                is_deleted: false,
+              },
             },
           },
         },
         {
           timetable_session: {
-            substitute_approval: { some: { approved_substitute: { user_id: user.id } } },
+            substitute_approval: {
+              some: { approved_substitute: { user_id: user.id, is_active: true, is_deleted: false } },
+            },
           },
         },
       ],
@@ -151,7 +170,21 @@ function buildAttendanceScopeWhere(user: NonNullable<import("fastify").FastifyRe
 export async function attendanceRoutes(app: FastifyInstance) {
   app.get("/sessions/", { preHandler: [requireTeachingStaffOrAbove] }, async (request) => {
     const { page, pageSize, skip, take } = parsePagination(request);
-    const where = buildAttendanceScopeWhere(request.user!);
+    const q = request.query as {
+      class_section?: string;
+      subject?: string;
+      status?: string;
+      date?: string;
+      academic_date?: string;
+    };
+    const scopeWhere = buildAttendanceScopeWhere(request.user!);
+    const filterWhere: Prisma.AttendanceSessionWhereInput = {
+      ...(q.class_section ? { class_section_id: q.class_section } : {}),
+      ...(q.subject ? { subject_id: q.subject } : {}),
+      ...(q.status ? { status: q.status } : {}),
+      ...(q.academic_date || q.date ? { academic_date: q.academic_date || q.date } : {}),
+    };
+    const where: Prisma.AttendanceSessionWhereInput = { AND: [scopeWhere, filterWhere] };
     const [count, rows] = await Promise.all([
       prisma.attendanceSession.count({ where }),
       prisma.attendanceSession.findMany({
@@ -195,6 +228,28 @@ export async function attendanceRoutes(app: FastifyInstance) {
     });
     return serializeAttendanceSession(full);
   });
+
+  app.post(
+    "/sessions/open-extra/",
+    { preHandler: [requireTeachingStaffOrAbove] },
+    async (request) => {
+      const body = openExtraSchema.parse(request.body);
+      const sessionId = await openExtraAttendanceSession({
+        classSectionId: body.class_section,
+        subjectId: body.subject,
+        periodNumber: body.period_number,
+        startTime: body.start_time,
+        endTime: body.end_time,
+        user: request.user!,
+        academicDate: body.academic_date,
+      });
+      const full = await prisma.attendanceSession.findUniqueOrThrow({
+        where: { id: sessionId },
+        include: attendanceInclude,
+      });
+      return serializeAttendanceSession(full);
+    }
+  );
 
   app.post(
     "/sessions/:pk/submit/",

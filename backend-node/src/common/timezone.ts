@@ -49,6 +49,15 @@ export function getUniversityToday(tz = env.universityTimezone): string {
   return getUniversityNow(tz).dateStr;
 }
 
+/** Validates whether YYYY-MM-DD is a real calendar date (rejects e.g. 2026-02-30). */
+export function isValidCalendarDate(dateStr: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return false;
+  const [y, m, d] = dateStr.split("-").map(Number);
+  if (!y || !m || !d || m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
 /** Computes Python-equivalent weekday (0=Mon .. 6=Sun) for a YYYY-MM-DD calendar date. */
 export function getCalendarWeekday(dateStr: string): number {
   const [y, m, d] = dateStr.split("-").map(Number);
@@ -59,6 +68,7 @@ export function getCalendarWeekday(dateStr: string): number {
 
 /** Validates IANA timezone strings using Intl.DateTimeFormat. */
 export function isValidIanaTimezone(tz: string): boolean {
+  if (!tz || !tz.trim()) return false;
   try {
     Intl.DateTimeFormat(undefined, { timeZone: tz });
     return true;
@@ -67,11 +77,31 @@ export function isValidIanaTimezone(tz: string): boolean {
   }
 }
 
-/** Converts YYYY-MM-DD + HH:MM:SS in IST (+05:30) or configured timezone into a UTC Date. */
+/** Converts YYYY-MM-DD + 23:59:59 in any valid IANA timezone into a UTC Date. */
 export function buildTimezoneEndOfDay(dateStr: string, tz = env.universityTimezone): Date {
-  // Use Asia/Kolkata fixed +05:30 offset cleanly, or fallback dynamically
-  if (tz === "Asia/Kolkata") {
-    return new Date(`${dateStr}T23:59:59+05:30`);
-  }
-  return new Date(`${dateStr}T23:59:59Z`);
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const approxUtcMs = Date.UTC(y!, m! - 1, d!, 23, 59, 59);
+  const effectiveTz = isValidIanaTimezone(tz) ? tz : "Asia/Kolkata";
+  const fmt = new Intl.DateTimeFormat("en-GB", {
+    timeZone: effectiveTz,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  });
+  const parts = Object.fromEntries(fmt.formatToParts(new Date(approxUtcMs)).map((p) => [p.type, p.value]));
+  const tzHour = parts.hour === "24" ? 0 : Number(parts.hour);
+  const shownAsUtcMs = Date.UTC(
+    Number(parts.year),
+    Number(parts.month) - 1,
+    Number(parts.day),
+    tzHour,
+    Number(parts.minute),
+    Number(parts.second)
+  );
+  const offsetMs = shownAsUtcMs - approxUtcMs;
+  return new Date(approxUtcMs - offsetMs);
 }

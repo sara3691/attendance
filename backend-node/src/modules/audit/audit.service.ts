@@ -21,6 +21,7 @@ export const AuditAction = {
 
 export async function recordAuditLog(opts: {
   actorId?: string | null;
+  universityId?: string | null;
   action: string;
   entityType: string;
   entityId: string;
@@ -31,16 +32,13 @@ export async function recordAuditLog(opts: {
   tx?: Prisma.TransactionClient;
 }) {
   const client = opts.tx ?? prisma;
-  const ip = opts.request
-    ? (opts.request.headers["x-forwarded-for"] as string | undefined)?.split(",")[0]?.trim() ||
-      opts.request.ip ||
-      null
-    : null;
+  const ip = opts.request ? opts.request.ip || null : null;
   const requestId = opts.request?.id || getCurrentRequestId();
 
   return client.auditLog.create({
     data: {
       actor_id: opts.actorId ?? null,
+      university_id: opts.universityId ?? null,
       action: opts.action,
       entity_type: opts.entityType,
       entity_id: String(opts.entityId),

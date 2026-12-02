@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
+import { isValidCalendarDate } from "../../common/timezone.js";
 import { NotFoundError, PermissionDeniedError, ValidationError } from "../../common/errors.js";
 import { buildPaginatedResponse, parsePagination } from "../../common/pagination.js";
 import { prisma } from "../../db/prisma.js";
@@ -12,7 +13,7 @@ import {
   RoleChoices,
 } from "../accounts/permissions.js";
 import { AuditAction, recordAuditLog } from "../audit/audit.service.js";
-import { reviewLeaveRequest } from "./holidays.service.js";
+import { cancelSessionsBlockedByHoliday, reviewLeaveRequest } from "./holidays.service.js";
 
 const leaveCreateSchema = z.object({
   start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
@@ -107,6 +108,9 @@ export async function holidaysRoutes(app: FastifyInstance) {
 
   app.post("/leaves/", { preHandler: [requireTeachingStaffOrAbove] }, async (request, reply) => {
     const body = leaveCreateSchema.parse(request.body);
+    if (!isValidCalendarDate(body.start_date) || !isValidCalendarDate(body.end_date)) {
+      throw new ValidationError("Start and end dates must be valid calendar dates.");
+    }
     if (body.end_date < body.start_date) {
       throw new ValidationError({ end_date: "End date cannot be before start date." });
     }
@@ -210,6 +214,13 @@ export async function holidaysRoutes(app: FastifyInstance) {
 
   app.post("/holidays/", { preHandler: [requireDepartmentAdminOrAbove] }, async (request, reply) => {
     const body = holidayCreateSchema.parse(request.body);
+    if (!isValidCalendarDate(body.date)) {
+      throw new ValidationError({ date: "Invalid calendar date." });
+    }
+    const univ = await prisma.university.findFirst({
+      where: { id: body.university, is_deleted: false },
+    });
+    if (!univ) throw new NotFoundError("University not found.");
     const univIds = getScopedUniversityIds(request.user!);
     if (univIds !== null && !univIds.has(body.university)) {
       throw new PermissionDeniedError("Cannot declare holidays for another university.");
@@ -223,13 +234,13 @@ export async function holidaysRoutes(app: FastifyInstance) {
       }
     }
     if (body.department) {
-      const dept = await prisma.department.findFirst({ where: { id: body.department } });
+      const dept = await prisma.department.findFirst({ where: { id: body.department, is_deleted: false } });
       if (!dept || dept.university_id !== body.university) {
         throw new ValidationError({ department: "Department must belong to the selected university." });
       }
       if (body.class_section) {
         const cls = await prisma.classSection.findFirst({
-          where: { id: body.class_section },
+          where: { id: body.class_section, is_deleted: false },
           include: { course: true },
         });
         if (!cls || cls.course.department_id !== dept.id) {
@@ -240,29 +251,53 @@ export async function holidaysRoutes(app: FastifyInstance) {
       }
     }
 
-    const obj = await prisma.holiday.create({
-      data: {
+    const dup = await prisma.holiday.findFirst({
+      where: {
         university_id: body.university,
         department_id: body.department ?? null,
         class_section_id: body.class_section ?? null,
         date: body.date,
-        holiday_type: body.holiday_type,
-        title: body.title.trim(),
-        description: body.description,
-        created_by_id: request.user!.id,
-      },
-      include: {
-        department: { select: { name: true } },
-        class_section: { select: { name: true } },
+        is_deleted: false,
       },
     });
-    await recordAuditLog({
-      actorId: request.user!.id,
-      action: AuditAction.CREATE,
-      entityType: "Holiday",
-      entityId: obj.id,
-      afterState: { date: obj.date, holiday_type: obj.holiday_type, title: obj.title },
-      request,
+    if (dup) {
+      throw new ValidationError({ date: "An active holiday already exists for this scope on that date." });
+    }
+
+    const { obj, autoCancelled } = await prisma.$transaction(async (tx) => {
+      const created = await tx.holiday.create({
+        data: {
+          university_id: body.university,
+          department_id: body.department ?? null,
+          class_section_id: body.class_section ?? null,
+          date: body.date,
+          holiday_type: body.holiday_type,
+          title: body.title.trim(),
+          description: body.description,
+          created_by_id: request.user!.id,
+        },
+        include: {
+          department: { select: { name: true } },
+          class_section: { select: { name: true } },
+        },
+      });
+      await recordAuditLog({
+        actorId: request.user!.id,
+        universityId: body.university,
+        action: AuditAction.CREATE,
+        entityType: "Holiday",
+        entityId: created.id,
+        afterState: { date: created.date, holiday_type: created.holiday_type, title: created.title },
+        request,
+        tx,
+      });
+      const cancelledCount = await cancelSessionsBlockedByHoliday({
+        holiday: created,
+        actorId: request.user!.id,
+        request,
+        tx,
+      });
+      return { obj: created, autoCancelled: cancelledCount };
     });
     return reply.status(201).send({
       id: obj.id,
@@ -275,6 +310,7 @@ export async function holidaysRoutes(app: FastifyInstance) {
       holiday_type: obj.holiday_type,
       title: obj.title,
       description: obj.description,
+      auto_cancelled_sessions: autoCancelled,
       created_at: obj.created_at.toISOString(),
     });
   });

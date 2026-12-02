@@ -5,11 +5,13 @@ import type {
   SaturdayOverride,
   TimetableSession,
   TimetableVersion,
+  TodaysEffectiveSessionsResponse,
 } from "@/types/timetable";
 
 export async function listPeriodTemplates() {
   const { data } = await apiClient.get<PaginatedResponse<PeriodTemplate>>(
-    "/timetable/period-templates/"
+    "/timetable/period-templates/",
+    { params: { page_size: 200 } }
   );
   return data.results;
 }
@@ -29,7 +31,7 @@ export async function createPeriodTemplate(payload: {
 export async function listTimetableVersions(classSectionId?: string) {
   const { data } = await apiClient.get<PaginatedResponse<TimetableVersion>>(
     "/timetable/versions/",
-    { params: classSectionId ? { class_section: classSectionId } : undefined }
+    { params: { page_size: 200, ...(classSectionId ? { class_section: classSectionId } : {}) } }
   );
   return data.results;
 }
@@ -74,13 +76,15 @@ export async function createTimetableSession(payload: {
 
 export async function listSaturdayOverrides() {
   const { data } = await apiClient.get<PaginatedResponse<SaturdayOverride>>(
-    "/timetable/saturday-overrides/"
+    "/timetable/saturday-overrides/",
+    { params: { page_size: 200 } }
   );
   return data.results;
 }
 
 export async function createSaturdayOverride(payload: {
   university: string;
+  department?: string | null;
   academic_date: string;
   class_section?: string | null;
   mode: "FOLLOW_WEEKDAY" | "CUSTOM_VERSION" | "SPECIAL_WORKING_DAY" | "NO_CLASSES";
@@ -91,6 +95,21 @@ export async function createSaturdayOverride(payload: {
   const { data } = await apiClient.post<SaturdayOverride>(
     "/timetable/saturday-overrides/",
     payload
+  );
+  return data;
+}
+
+export async function deleteSaturdayOverride(id: string) {
+  await apiClient.delete(`/timetable/saturday-overrides/${id}/`);
+}
+
+export async function fetchTodaysEffectiveSessions(params?: {
+  date?: string;
+  class_section?: string;
+}) {
+  const { data } = await apiClient.get<TodaysEffectiveSessionsResponse>(
+    "/timetable/todays-effective-sessions/",
+    { params }
   );
   return data;
 }

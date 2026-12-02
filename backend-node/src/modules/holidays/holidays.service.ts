@@ -71,6 +71,88 @@ export async function getApplicableHoliday(opts: {
   return selectBlockingHoliday(map.get(opts.targetDate) ?? [], opts.sessionStartTime);
 }
 
+export async function isStaffOnApprovedLeave(opts: {
+  staffProfileId: string;
+  targetDate: string;
+}): Promise<boolean> {
+  const leave = await prisma.leaveRequest.findFirst({
+    where: {
+      staff_id: opts.staffProfileId,
+      status: "APPROVED",
+      start_date: { lte: opts.targetDate },
+      end_date: { gte: opts.targetDate },
+    },
+    select: { id: true },
+  });
+  return Boolean(leave);
+}
+
+/**
+ * When an unexpected holiday is declared on a date where attendance sessions were already opened,
+ * cancel any non-cancelled sessions whose scope/time fall under the holiday (excluding classes
+ * with FINALIZED IA cycles) so that unexpected holidays are excluded from conducted totals.
+ */
+export async function cancelSessionsBlockedByHoliday(opts: {
+  holiday: Holiday;
+  actorId: string;
+  request?: FastifyRequest;
+  tx: import("@prisma/client").Prisma.TransactionClient;
+}): Promise<number> {
+  if (opts.holiday.holiday_type === "SPECIAL_WORKING_DAY") return 0;
+  const h = opts.holiday;
+
+  const candidateSessions = await opts.tx.attendanceSession.findMany({
+    where: {
+      academic_date: h.date,
+      status: { not: "CANCELLED" },
+      ...(h.class_section_id
+        ? { class_section_id: h.class_section_id }
+        : h.department_id
+          ? { class_section: { course: { department_id: h.department_id } } }
+          : { class_section: { course: { department: { university_id: h.university_id } } } }),
+    },
+  });
+
+  let cancelledCount = 0;
+  const noon = "12:30:00";
+  for (const sess of candidateSessions) {
+    if (h.holiday_type === "HALF_DAY_MORNING" && sess.start_time >= noon) continue;
+    if (h.holiday_type === "HALF_DAY_AFTERNOON" && sess.start_time < noon) continue;
+
+    const finalized = await opts.tx.internalAssessmentCycle.findFirst({
+      where: {
+        class_section_id: sess.class_section_id,
+        subject_id: sess.subject_id,
+        status: "FINALIZED",
+      },
+      select: { id: true },
+    });
+    if (finalized) continue;
+
+    await opts.tx.attendanceSession.update({
+      where: { id: sess.id },
+      data: {
+        status: "CANCELLED",
+        cancellation_reason: `Declared unexpected holiday: ${h.title} (${h.holiday_type})`,
+      },
+    });
+    await recordAuditLog({
+      actorId: opts.actorId,
+      universityId: h.university_id,
+      action: AuditAction.UPDATE,
+      entityType: "AttendanceSession",
+      entityId: sess.id,
+      beforeState: { status: sess.status },
+      afterState: { status: "CANCELLED" },
+      reason: `Declared holiday: ${h.title}`,
+      request: opts.request,
+      tx: opts.tx,
+    });
+    cancelledCount += 1;
+  }
+  return cancelledCount;
+}
+
 export async function reviewLeaveRequest(opts: {
   leaveId: string;
   decision: "APPROVED" | "REJECTED";

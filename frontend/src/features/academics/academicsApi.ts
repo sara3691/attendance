@@ -10,7 +10,9 @@ import type {
 } from "@/types/academics";
 
 export async function listUniversities() {
-  const { data } = await apiClient.get<PaginatedResponse<University>>("/universities/");
+  const { data } = await apiClient.get<PaginatedResponse<University>>("/universities/", {
+    params: { page_size: 200 },
+  });
   return data.results;
 }
 
@@ -25,7 +27,9 @@ export async function createUniversity(payload: {
 }
 
 export async function listDepartments() {
-  const { data } = await apiClient.get<PaginatedResponse<Department>>("/departments/");
+  const { data } = await apiClient.get<PaginatedResponse<Department>>("/departments/", {
+    params: { page_size: 200 },
+  });
   return data.results;
 }
 
@@ -39,7 +43,9 @@ export async function createDepartment(payload: {
 }
 
 export async function listCourses() {
-  const { data } = await apiClient.get<PaginatedResponse<Course>>("/courses/");
+  const { data } = await apiClient.get<PaginatedResponse<Course>>("/courses/", {
+    params: { page_size: 200 },
+  });
   return data.results;
 }
 
@@ -54,7 +60,9 @@ export async function createCourse(payload: {
 }
 
 export async function listAcademicYears() {
-  const { data } = await apiClient.get<PaginatedResponse<AcademicYear>>("/academic-years/");
+  const { data } = await apiClient.get<PaginatedResponse<AcademicYear>>("/academic-years/", {
+    params: { page_size: 200 },
+  });
   return data.results;
 }
 
@@ -70,7 +78,9 @@ export async function createAcademicYear(payload: {
 }
 
 export async function listSemesters() {
-  const { data } = await apiClient.get<PaginatedResponse<Semester>>("/semesters/");
+  const { data } = await apiClient.get<PaginatedResponse<Semester>>("/semesters/", {
+    params: { page_size: 200 },
+  });
   return data.results;
 }
 
@@ -87,7 +97,9 @@ export async function createSemester(payload: {
 }
 
 export async function listClassSections() {
-  const { data } = await apiClient.get<PaginatedResponse<ClassSection>>("/classes/");
+  const { data } = await apiClient.get<PaginatedResponse<ClassSection>>("/classes/", {
+    params: { page_size: 200 },
+  });
   return data.results;
 }
 

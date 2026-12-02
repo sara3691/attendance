@@ -5,14 +5,10 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-  listAcademicYears,
-  listClassSections,
-  listDepartments,
-  listSemesters,
-} from "@/features/academics/academicsApi";
+import { listAcademicYears, listClassSections, listDepartments, listSemesters } from "@/features/academics/academicsApi";
 import { useAuth } from "@/features/auth/AuthContext";
 import { exportReportFile, generateReport } from "@/features/reports/reportsApi";
+import { listStaff } from "@/features/staff/staffApi";
 import { listSubjects } from "@/features/subjects/subjectsApi";
 import { extractApiErrorMessage } from "@/services/api";
 
@@ -25,10 +21,11 @@ const ALL_REPORT_TYPES = [
   { value: "monthly_attendance", label: "Monthly Attendance Summary" },
   { value: "semester_attendance", label: "Semester Attendance Summary" },
   { value: "attendance_eligibility", label: "Attendance Eligibility" },
+  { value: "defaulters", label: "Attendance Defaulters / Shortage Only" },
   { value: "attendance_internal_marks", label: "Attendance Internal Marks" },
-  { value: "test_wise_marks", label: "Test-wise Internal Marks" },
-  { value: "best_of_two", label: "Best-of-Two Result" },
-  { value: "final_internal_assessment", label: "Final Internal Assessment" },
+  { value: "test_wise_marks", label: "Test-wise & Model Marks" },
+  { value: "best_of_two", label: "Best-of-One & Model Internal Preview" },
+  { value: "final_internal_assessment", label: "Final Internal Assessment Snapshot" },
   { value: "leaves_substitutes", label: "Leave & Substitute Report" },
   { value: "import_history", label: "Excel Import History (Admin)", adminOnly: true },
 ];
@@ -44,6 +41,7 @@ export function ReportsPage() {
     department: "",
     class_section: "",
     subject: "",
+    staff: "",
     start_date: "",
     end_date: "",
   });
@@ -53,6 +51,7 @@ export function ReportsPage() {
   const semesters = useQuery({ queryKey: ["semesters"], queryFn: listSemesters, enabled: isAdmin });
   const departments = useQuery({ queryKey: ["departments"], queryFn: listDepartments, enabled: isAdmin });
   const classes = useQuery({ queryKey: ["classes"], queryFn: listClassSections, enabled: isAdmin });
+  const staff = useQuery({ queryKey: ["staff"], queryFn: () => listStaff(), enabled: isAdmin });
   const subjects = useQuery({ queryKey: ["subjects"], queryFn: listSubjects });
 
   const cleanParams: Record<string, string> = { type: reportType };
@@ -158,6 +157,15 @@ export function ReportsPage() {
               {(subjects.data || []).map((s) => <option key={s.id} value={s.id}>{s.code} - {s.name}</option>)}
             </select>
           </div>
+          {isAdmin && (
+            <div>
+              <Label>Staff Member</Label>
+              <select className="mt-1 h-10 w-full rounded-md border px-2 text-sm" value={filters.staff} onChange={(e) => setFilters({ ...filters, staff: e.target.value })}>
+                <option value="">All Staff</option>
+                {(staff.data || []).map((st) => <option key={st.id} value={st.id}>{st.employee_code} - {st.full_name}</option>)}
+              </select>
+            </div>
+          )}
           <div><Label>Start Date</Label><Input type="date" value={filters.start_date} onChange={(e) => setFilters({ ...filters, start_date: e.target.value })} /></div>
           <div><Label>End Date</Label><Input type="date" value={filters.end_date} onChange={(e) => setFilters({ ...filters, end_date: e.target.value })} /></div>
         </CardContent>

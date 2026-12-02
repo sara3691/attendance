@@ -20,16 +20,19 @@ const testContent = content.replace(
 fs.mkdirSync(path.dirname(tempSchemaPath), { recursive: true });
 fs.writeFileSync(tempSchemaPath, testContent, "utf8");
 
+const sqliteEnv = { ...process.env, DATABASE_URL: `file:${testDbPath}` };
+
 try {
   execFileSync(process.execPath, [prismaCli, "generate", "--schema", tempSchemaPath], {
     stdio: "inherit",
+    env: sqliteEnv,
   });
   execFileSync(
     process.execPath,
     [prismaCli, "db", "push", "--schema", sqliteSchemaPath, "--skip-generate"],
     {
       stdio: "inherit",
-      env: { ...process.env, DATABASE_URL: `file:${testDbPath}` },
+      env: sqliteEnv,
     }
   );
 } finally {

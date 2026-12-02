@@ -139,6 +139,7 @@ export async function findUserByIdentifierCaseInsensitive(
   const rows = await prisma.$queryRaw<Array<{ id: string }>>`
     SELECT id FROM accounts_user
     WHERE LOWER(username) = LOWER(${clean}) OR LOWER(email) = LOWER(${clean})
+    ORDER BY created_at ASC
     LIMIT 1
   `;
   const hit = rows[0];
@@ -147,6 +148,34 @@ export async function findUserByIdentifierCaseInsensitive(
     where: { id: hit.id },
     include: { role_assignments: true },
   });
+}
+
+export async function recordFailedLoginAttempt(user: {
+  id: string;
+  failed_login_attempts: number;
+  locked_until: Date | null;
+}) {
+  const lockExpired = Boolean(user.locked_until && user.locked_until.getTime() <= Date.now());
+  if (lockExpired) {
+    await prisma.user.update({
+      where: { id: user.id },
+      data: { failed_login_attempts: 1, locked_until: null },
+    });
+    return;
+  }
+  const updated = await prisma.user.update({
+    where: { id: user.id },
+    data: { failed_login_attempts: { increment: 1 } },
+    select: { failed_login_attempts: true, locked_until: true },
+  });
+  if (updated.failed_login_attempts >= MAX_FAILED_LOGIN_ATTEMPTS && !updated.locked_until) {
+    await prisma.user.update({
+      where: { id: user.id },
+      data: {
+        locked_until: new Date(Date.now() + LOCKOUT_DURATION_MINUTES * 60 * 1000),
+      },
+    });
+  }
 }
 
 export async function authenticateAndCreateSession(opts: {
@@ -165,25 +194,14 @@ export async function authenticateAndCreateSession(opts: {
   const valid = candidate ? await verifyPassword(candidate.password, opts.password) : false;
 
   if (!candidate || !valid) {
-    if (candidate) {
-      const nextAttempts = candidate.failed_login_attempts + 1;
-      const lockedUntil =
-        nextAttempts >= MAX_FAILED_LOGIN_ATTEMPTS
-          ? new Date(Date.now() + LOCKOUT_DURATION_MINUTES * 60 * 1000)
-          : candidate.locked_until;
-      await prisma.user.update({
-        where: { id: candidate.id },
-        data: {
-          failed_login_attempts: nextAttempts,
-          locked_until: lockedUntil,
-        },
-      });
+    if (candidate && candidate.is_active) {
+      await recordFailedLoginAttempt(candidate);
     }
     throw new AuthenticationError("Invalid credentials.");
   }
 
   if (!candidate.is_active) {
-    throw new AuthenticationError("User account is inactive.");
+    throw new AuthenticationError("Invalid credentials.");
   }
 
   await prisma.user.update({
@@ -198,10 +216,7 @@ export async function authenticateAndCreateSession(opts: {
   const sessionId = crypto.randomBytes(32).toString("hex");
   const expiresAt = new Date(Date.now() + env.sessionCookieAgeSeconds * 1000);
   const authHash = computeSessionAuthHash(candidate.password);
-  const ip =
-    (opts.request.headers["x-forwarded-for"] as string | undefined)?.split(",")[0]?.trim() ||
-    opts.request.ip ||
-    null;
+  const ip = opts.request.ip || null;
 
   await prisma.userSession.create({
     data: {
@@ -262,7 +277,7 @@ export async function changeUserPassword(opts: {
   await prisma.$transaction(async (tx) => {
     await tx.user.update({
       where: { id: opts.user.id },
-      data: { password: nextHash },
+      data: { password: nextHash, password_changed_at: new Date() },
     });
     // Preserve current session via updated auth_hash; invalidate any other old sessions
     if (opts.currentSessionId) {
@@ -276,6 +291,13 @@ export async function changeUserPassword(opts: {
     } else {
       await tx.userSession.deleteMany({ where: { user_id: opts.user.id } });
     }
+    await recordAuditLog({
+      actorId: opts.user.id,
+      action: AuditAction.UPDATE,
+      entityType: "UserPasswordChange",
+      entityId: opts.user.id,
+      tx,
+    });
   });
 }
 
@@ -298,6 +320,7 @@ export async function adminResetUserPassword(opts: {
       where: { id: targetUser.id },
       data: {
         password: nextHash,
+        password_changed_at: new Date(),
         failed_login_attempts: 0,
         locked_until: null,
       },
@@ -326,6 +349,17 @@ export async function createUserWithRole(opts: {
   university_id?: string | null;
   department_id?: string | null;
 }): Promise<AuthenticatedUser> {
+  const cleanUsername = opts.username.trim();
+  const cleanEmail = opts.email.trim().toLowerCase();
+  const existingCi = await prisma.$queryRaw<Array<{ id: string }>>`
+    SELECT id FROM accounts_user
+    WHERE LOWER(username) = LOWER(${cleanUsername}) OR LOWER(email) = LOWER(${cleanEmail})
+    LIMIT 1
+  `;
+  if (existingCi.length > 0) {
+    throw new ValidationError("A user with this username or email already exists.");
+  }
+
   validatePasswordStrength(opts.password, opts);
   const passwordHash = await hashPassword(opts.password);
   const isSuper = opts.role === RoleChoices.SUPER_ADMIN;
@@ -333,8 +367,8 @@ export async function createUserWithRole(opts: {
   return prisma.$transaction(async (tx) => {
     const user = await tx.user.create({
       data: {
-        email: opts.email.trim().toLowerCase(),
-        username: opts.username.trim(),
+        email: cleanEmail,
+        username: cleanUsername,
         full_name: opts.full_name.trim(),
         password: passwordHash,
         is_superuser: isSuper,
@@ -358,22 +392,31 @@ export interface JwtPayload {
   sub: string;
   type: "access" | "refresh";
   jti: string;
+  issued_at_ms?: number;
+  iat?: number;
+  exp?: number;
 }
 
-export function issueJwtPair(userId: string) {
+export function issueJwtPair(userId: string, issuedAtMs = Date.now()) {
   const accessJti = crypto.randomUUID();
   const refreshJti = crypto.randomUUID();
   const access = jwt.sign(
-    { sub: userId, type: "access", jti: accessJti } satisfies JwtPayload,
+    { sub: userId, type: "access", jti: accessJti, issued_at_ms: issuedAtMs } satisfies JwtPayload,
     env.secretKey,
     { algorithm: "HS256", expiresIn: ACCESS_TOKEN_TTL_SECONDS }
   );
   const refresh = jwt.sign(
-    { sub: userId, type: "refresh", jti: refreshJti } satisfies JwtPayload,
+    { sub: userId, type: "refresh", jti: refreshJti, issued_at_ms: issuedAtMs } satisfies JwtPayload,
     env.secretKey,
     { algorithm: "HS256", expiresIn: REFRESH_TOKEN_TTL_SECONDS }
   );
   return { access, refresh };
+}
+
+function isTokenRevokedByPasswordChange(decoded: JwtPayload, passwordChangedAt: Date | null): boolean {
+  if (!passwordChangedAt) return false;
+  const issuedMs = decoded.issued_at_ms ?? (decoded.iat ? decoded.iat * 1000 : 0);
+  return issuedMs < passwordChangedAt.getTime();
 }
 
 export async function refreshJwtPair(refreshToken: string) {
@@ -394,12 +437,24 @@ export async function refreshJwtPair(refreshToken: string) {
   if (!user || !user.is_active) {
     throw new AuthenticationError("User not found or inactive.");
   }
-  await prisma.blacklistedToken.create({
-    data: {
-      jti: decoded.jti,
-      expires_at: new Date(Date.now() + REFRESH_TOKEN_TTL_SECONDS * 1000),
-    },
-  });
+  if (isTokenRevokedByPasswordChange(decoded, user.password_changed_at)) {
+    throw new AuthenticationError("Token invalidated due to password change.");
+  }
+  try {
+    await prisma.blacklistedToken.create({
+      data: {
+        jti: decoded.jti,
+        expires_at: decoded.exp
+          ? new Date(decoded.exp * 1000)
+          : new Date(Date.now() + REFRESH_TOKEN_TTL_SECONDS * 1000),
+      },
+    });
+  } catch (err) {
+    if ((err as { code?: string }).code === "P2002") {
+      throw new AuthenticationError("Token has already been used.");
+    }
+    throw err;
+  }
   return issueJwtPair(user.id);
 }
 
@@ -419,6 +474,9 @@ export async function authenticateWithJwt(token: string): Promise<AuthenticatedU
   });
   if (!user || !user.is_active) {
     throw new AuthenticationError("User account is inactive or missing.");
+  }
+  if (isTokenRevokedByPasswordChange(decoded, user.password_changed_at)) {
+    throw new AuthenticationError("Token invalidated due to password change.");
   }
   return user;
 }

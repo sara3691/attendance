@@ -41,6 +41,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [queryClient]);
 
   const setUser = (nextUser: AuthUser | null) => {
+    queryClient.clear();
     queryClient.setQueryData(["auth", "me"], nextUser);
   };
 
@@ -50,9 +51,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const logout = async () => {
-    await logoutSession();
-    queryClient.setQueryData(["auth", "me"], null);
-    queryClient.clear();
+    try {
+      await logoutSession();
+    } finally {
+      await queryClient.cancelQueries();
+      queryClient.clear();
+      queryClient.setQueryData(["auth", "me"], null);
+    }
   };
 
   const refreshUser = async () => {

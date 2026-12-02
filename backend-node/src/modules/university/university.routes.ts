@@ -12,9 +12,9 @@ import {
 } from "../accounts/permissions.js";
 
 const createSchema = z.object({
-  name: z.string().min(1).max(200),
-  code: z.string().min(1).max(32),
-  timezone: z.string().max(64).default("Asia/Kolkata"),
+  name: z.string().trim().min(1).max(200),
+  code: z.string().trim().min(1).max(32),
+  timezone: z.string().trim().min(1).max(64).default("Asia/Kolkata"),
   address: z.string().optional().default(""),
   contact_email: z.string().email().or(z.literal("")).optional().default(""),
   is_active: z.boolean().optional().default(true),
@@ -86,16 +86,27 @@ export async function universityRoutes(app: FastifyInstance) {
     });
     if (!existing) throw new NotFoundError("University not found.");
     const body = updateSchema.parse(request.body);
-    if (body.timezone && !isValidIanaTimezone(body.timezone)) {
+    if (body.timezone !== undefined && !isValidIanaTimezone(body.timezone)) {
       throw new ValidationError({ timezone: "Invalid IANA timezone name." });
     }
-    return prisma.university.update({
+    const updated = await prisma.university.update({
       where: { id: existing.id },
       data: {
         ...body,
-        ...(body.code ? { code: body.code.trim().toUpperCase() } : {}),
+        ...(body.code !== undefined ? { code: body.code.trim().toUpperCase() } : {}),
       },
     });
+    await recordAuditLog({
+      actorId: request.user!.id,
+      universityId: existing.id,
+      action: AuditAction.UPDATE,
+      entityType: "University",
+      entityId: existing.id,
+      beforeState: { name: existing.name, code: existing.code, timezone: existing.timezone },
+      afterState: { name: updated.name, code: updated.code, timezone: updated.timezone },
+      request,
+    });
+    return updated;
   });
 
   app.delete("/:pk/", { preHandler: [requireUniversityAdmin] }, async (request, reply) => {

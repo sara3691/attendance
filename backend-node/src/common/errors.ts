@@ -29,8 +29,9 @@ export class ValidationError extends AppError {
         typeof messageOrDetails.detail === "string"
           ? messageOrDetails.detail
           : Object.values(messageOrDetails)
-              .map((v) => (Array.isArray(v) ? String(v[0]) : String(v)))
-              .find(Boolean) || "Validation failed.";
+              .filter((v) => v !== undefined && v !== null)
+              .map((v) => (Array.isArray(v) ? (v[0] !== undefined ? String(v[0]) : "") : String(v)))
+              .find((s) => s.trim().length > 0) || "Validation failed.";
       const rest = Object.fromEntries(
         Object.entries(messageOrDetails).filter(([k]) => k !== "detail")
       );
@@ -144,11 +145,31 @@ export function fastifyErrorHandler(
       },
     });
   }
+  if (prismaCode === "P2003") {
+    return reply.status(400).send({
+      error: {
+        code: "VALIDATION_ERROR",
+        message: "Referenced related record does not exist or cannot be removed while referenced.",
+        details: {},
+        request_id: requestId,
+      },
+    });
+  }
   if (prismaCode === "P2025") {
     return reply.status(404).send({
       error: {
         code: "NOT_FOUND",
         message: "Requested record was not found.",
+        details: {},
+        request_id: requestId,
+      },
+    });
+  }
+  if (err.name === "PrismaClientValidationError" || /DecimalError/i.test(err.message)) {
+    return reply.status(400).send({
+      error: {
+        code: "VALIDATION_ERROR",
+        message: "Invalid numeric or field value supplied.",
         details: {},
         request_id: requestId,
       },

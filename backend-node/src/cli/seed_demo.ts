@@ -577,30 +577,40 @@ async function main() {
         { period: 2, subject: "CS3302", staffKey: "priya" },
         { period: 3, subject: "CS3303", staffKey: "arjun" },
         { period: 4, subject: "CS3304", staffKey: "hod_cse" },
+        { period: 5, subject: "CS3311", staffKey: "karthik" },
+        { period: 6, subject: "CS3302", staffKey: "priya" },
       ],
       1: [
         { period: 1, subject: "CS3302", staffKey: "priya" },
         { period: 2, subject: "CS3303", staffKey: "arjun" },
         { period: 3, subject: "CS3301", staffKey: "karthik" },
         { period: 4, subject: "CS3311", staffKey: "karthik" },
+        { period: 5, subject: "CS3303", staffKey: "arjun" },
+        { period: 6, subject: "CS3304", staffKey: "hod_cse" },
       ],
       2: [
         { period: 1, subject: "CS3304", staffKey: "hod_cse" },
         { period: 2, subject: "CS3301", staffKey: "karthik" },
         { period: 3, subject: "CS3302", staffKey: "priya" },
         { period: 4, subject: "CS3303", staffKey: "arjun" },
+        { period: 5, subject: "CS3301", staffKey: "karthik" },
+        { period: 6, subject: "CS3302", staffKey: "priya" },
       ],
       3: [
         { period: 1, subject: "CS3301", staffKey: "karthik" },
         { period: 2, subject: "CS3303", staffKey: "arjun" },
         { period: 3, subject: "CS3302", staffKey: "priya" },
         { period: 4, subject: "CS3311", staffKey: "karthik" },
+        { period: 5, subject: "CS3303", staffKey: "arjun" },
+        { period: 6, subject: "CS3304", staffKey: "hod_cse" },
       ],
       4: [
         { period: 1, subject: "CS3303", staffKey: "arjun" },
         { period: 2, subject: "CS3304", staffKey: "hod_cse" },
         { period: 3, subject: "CS3301", staffKey: "karthik" },
         { period: 4, subject: "CS3302", staffKey: "priya" },
+        { period: 5, subject: "CS3311", staffKey: "karthik" },
+        { period: 6, subject: "CS3303", staffKey: "arjun" },
       ],
     },
     "CSE-B": {
@@ -609,30 +619,40 @@ async function main() {
         { period: 2, subject: "CS3301", staffKey: "karthik" },
         { period: 3, subject: "CS3304", staffKey: "hod_cse" },
         { period: 4, subject: "CS3303", staffKey: "arjun" },
+        { period: 5, subject: "CS3303", staffKey: "arjun" },
+        { period: 6, subject: "CS3304", staffKey: "hod_cse" },
       ],
       1: [
         { period: 1, subject: "CS3301", staffKey: "karthik" },
         { period: 2, subject: "CS3302", staffKey: "priya" },
         { period: 3, subject: "CS3303", staffKey: "arjun" },
         { period: 4, subject: "CS3304", staffKey: "hod_cse" },
+        { period: 5, subject: "CS3311", staffKey: "priya" },
+        { period: 6, subject: "CS3301", staffKey: "karthik" },
       ],
       2: [
         { period: 1, subject: "CS3303", staffKey: "arjun" },
         { period: 2, subject: "CS3302", staffKey: "priya" },
         { period: 3, subject: "CS3301", staffKey: "karthik" },
         { period: 4, subject: "CS3311", staffKey: "priya" },
+        { period: 5, subject: "CS3304", staffKey: "hod_cse" },
+        { period: 6, subject: "CS3303", staffKey: "arjun" },
       ],
       3: [
         { period: 1, subject: "CS3302", staffKey: "priya" },
         { period: 2, subject: "CS3301", staffKey: "karthik" },
         { period: 3, subject: "CS3303", staffKey: "arjun" },
         { period: 4, subject: "CS3304", staffKey: "hod_cse" },
+        { period: 5, subject: "CS3302", staffKey: "priya" },
+        { period: 6, subject: "CS3301", staffKey: "karthik" },
       ],
       4: [
         { period: 1, subject: "CS3302", staffKey: "priya" },
         { period: 2, subject: "CS3303", staffKey: "arjun" },
         { period: 3, subject: "CS3304", staffKey: "hod_cse" },
         { period: 4, subject: "CS3301", staffKey: "karthik" },
+        { period: 5, subject: "CS3304", staffKey: "hod_cse" },
+        { period: 6, subject: "CS3311", staffKey: "priya" },
       ],
     },
     "ECE-A": {
@@ -641,30 +661,40 @@ async function main() {
         { period: 2, subject: "EC3302", staffKey: "suresh" },
         { period: 3, subject: "EC3303", staffKey: "hod_ece" },
         { period: 4, subject: "EC3311", staffKey: "divya" },
+        { period: 5, subject: "EC3301", staffKey: "divya" },
+        { period: 6, subject: "EC3302", staffKey: "suresh" },
       ],
       1: [
         { period: 1, subject: "EC3302", staffKey: "suresh" },
         { period: 2, subject: "EC3301", staffKey: "divya" },
         { period: 3, subject: "EC3303", staffKey: "hod_ece" },
         { period: 4, subject: "EC3302", staffKey: "suresh" },
+        { period: 5, subject: "EC3311", staffKey: "divya" },
+        { period: 6, subject: "EC3303", staffKey: "hod_ece" },
       ],
       2: [
         { period: 1, subject: "EC3303", staffKey: "hod_ece" },
         { period: 2, subject: "EC3301", staffKey: "divya" },
         { period: 3, subject: "EC3311", staffKey: "divya" },
         { period: 4, subject: "EC3302", staffKey: "suresh" },
+        { period: 5, subject: "EC3302", staffKey: "suresh" },
+        { period: 6, subject: "EC3301", staffKey: "divya" },
       ],
       3: [
         { period: 1, subject: "EC3301", staffKey: "divya" },
         { period: 2, subject: "EC3303", staffKey: "hod_ece" },
         { period: 3, subject: "EC3302", staffKey: "suresh" },
         { period: 4, subject: "EC3311", staffKey: "divya" },
+        { period: 5, subject: "EC3303", staffKey: "hod_ece" },
+        { period: 6, subject: "EC3302", staffKey: "suresh" },
       ],
       4: [
         { period: 1, subject: "EC3302", staffKey: "suresh" },
         { period: 2, subject: "EC3301", staffKey: "divya" },
         { period: 3, subject: "EC3303", staffKey: "hod_ece" },
         { period: 4, subject: "EC3301", staffKey: "divya" },
+        { period: 5, subject: "EC3311", staffKey: "divya" },
+        { period: 6, subject: "EC3303", staffKey: "hod_ece" },
       ],
     },
     "IT-A": {
@@ -673,30 +703,40 @@ async function main() {
         { period: 2, subject: "IT3302", staffKey: "ramesh" },
         { period: 3, subject: "IT3303", staffKey: "kavitha" },
         { period: 4, subject: "IT3302", staffKey: "ramesh" },
+        { period: 5, subject: "IT3303", staffKey: "kavitha" },
+        { period: 6, subject: "IT3301", staffKey: "kavitha" },
       ],
       1: [
         { period: 1, subject: "IT3302", staffKey: "ramesh" },
         { period: 2, subject: "IT3301", staffKey: "kavitha" },
         { period: 3, subject: "IT3302", staffKey: "ramesh" },
         { period: 4, subject: "IT3303", staffKey: "kavitha" },
+        { period: 5, subject: "IT3302", staffKey: "ramesh" },
+        { period: 6, subject: "IT3301", staffKey: "kavitha" },
       ],
       2: [
         { period: 1, subject: "IT3303", staffKey: "kavitha" },
         { period: 2, subject: "IT3302", staffKey: "ramesh" },
         { period: 3, subject: "IT3301", staffKey: "kavitha" },
         { period: 4, subject: "IT3302", staffKey: "ramesh" },
+        { period: 5, subject: "IT3303", staffKey: "kavitha" },
+        { period: 6, subject: "IT3302", staffKey: "ramesh" },
       ],
       3: [
         { period: 1, subject: "IT3301", staffKey: "kavitha" },
         { period: 2, subject: "IT3302", staffKey: "ramesh" },
         { period: 3, subject: "IT3303", staffKey: "kavitha" },
         { period: 4, subject: "IT3301", staffKey: "kavitha" },
+        { period: 5, subject: "IT3302", staffKey: "ramesh" },
+        { period: 6, subject: "IT3303", staffKey: "kavitha" },
       ],
       4: [
         { period: 1, subject: "IT3302", staffKey: "ramesh" },
         { period: 2, subject: "IT3303", staffKey: "kavitha" },
         { period: 3, subject: "IT3301", staffKey: "kavitha" },
         { period: 4, subject: "IT3302", staffKey: "ramesh" },
+        { period: 5, subject: "IT3301", staffKey: "kavitha" },
+        { period: 6, subject: "IT3303", staffKey: "kavitha" },
       ],
     },
   };
@@ -1051,8 +1091,8 @@ async function main() {
         }
 
         const isToday = dateStr === today;
-        // Today: Periods 1 & 2 SUBMITTED, Period 3 PENDING, Period 4 not opened yet
-        if (isToday && tt.period_number === 4) continue;
+        // Today: Periods 1 & 2 SUBMITTED, Period 3 PENDING, Periods 4-6 not opened yet
+        if (isToday && tt.period_number >= 4) continue;
 
         const sessionStatus = isToday
           ? tt.period_number <= 2

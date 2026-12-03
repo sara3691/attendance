@@ -62,6 +62,10 @@ const sessionCreateSchema = z.object({
   is_break: z.boolean().optional().default(false),
 });
 
+const sessionUpdateSchema = sessionCreateSchema
+  .omit({ timetable_version: true })
+  .partial();
+
 const overrideCreateSchema = z.object({
   university: z.string().uuid(),
   department: z.string().uuid().nullable().optional(),
@@ -564,6 +568,86 @@ export async function timetableRoutes(app: FastifyInstance) {
       include: sessionInclude,
     });
     return reply.status(201).send(serializeTimetableSession(created));
+  });
+
+  app.patch("/sessions/:pk/", { preHandler: [requireDepartmentAdminOrAbove] }, async (request) => {
+    const { pk } = request.params as { pk: string };
+    const body = sessionUpdateSchema.parse(request.body);
+    const existing = await prisma.timetableSession.findUnique({
+      where: { id: pk },
+      include: {
+        timetable_version: {
+          include: { class_section: { include: { course: { include: { department: true } } } } },
+        },
+      },
+    });
+    if (!existing) throw new NotFoundError("Timetable session not found.");
+    if (existing.timetable_version.status !== "DRAFT") {
+      throw new ValidationError(
+        "Cannot modify sessions on a PUBLISHED or ARCHIVED timetable version. Clone to a new draft first."
+      );
+    }
+
+    const univIds = getScopedUniversityIds(request.user!);
+    if (
+      univIds !== null &&
+      !univIds.has(existing.timetable_version.class_section.course.department.university_id)
+    ) {
+      throw new PermissionDeniedError("Cannot edit timetable sessions outside your university.");
+    }
+    const deptIds = getScopedDepartmentIds(request.user!);
+    if (
+      deptIds !== null &&
+      !deptIds.has(existing.timetable_version.class_section.course.department_id)
+    ) {
+      throw new PermissionDeniedError("Cannot edit timetable sessions outside your department.");
+    }
+
+    const nextDay = body.day_of_week ?? existing.day_of_week;
+    const nextPeriod = body.period_number ?? existing.period_number;
+    const nextStart = body.start_time ? normalizeTime(body.start_time) : existing.start_time;
+    const nextEnd = body.end_time ? normalizeTime(body.end_time) : existing.end_time;
+    const nextIsBreak = body.is_break ?? existing.is_break;
+    const nextSubject = nextIsBreak
+      ? null
+      : body.subject !== undefined
+        ? body.subject
+        : existing.subject_id;
+    const nextStaff = nextIsBreak
+      ? null
+      : body.staff !== undefined
+        ? body.staff
+        : existing.staff_id;
+    const nextRoom = body.room_code !== undefined ? body.room_code : existing.room_code;
+
+    await validateTimetableSessionConflicts({
+      versionId: existing.timetable_version_id,
+      dayOfWeek: nextDay,
+      periodNumber: nextPeriod,
+      startTime: nextStart,
+      endTime: nextEnd,
+      subjectId: nextSubject,
+      staffId: nextStaff,
+      roomCode: nextRoom,
+      isBreak: nextIsBreak,
+      excludeSessionId: existing.id,
+    });
+
+    const updated = await prisma.timetableSession.update({
+      where: { id: existing.id },
+      data: {
+        day_of_week: nextDay,
+        period_number: nextPeriod,
+        start_time: nextStart,
+        end_time: nextEnd,
+        subject_id: nextSubject,
+        staff_id: nextStaff,
+        room_code: nextRoom,
+        is_break: nextIsBreak,
+      },
+      include: sessionInclude,
+    });
+    return serializeTimetableSession(updated);
   });
 
   app.delete("/sessions/:pk/", { preHandler: [requireDepartmentAdminOrAbove] }, async (request, reply) => {

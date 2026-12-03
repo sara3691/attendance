@@ -74,6 +74,30 @@ export async function createTimetableSession(payload: {
   return data;
 }
 
+export async function updateTimetableSession(
+  sessionId: string,
+  payload: {
+    day_of_week?: number;
+    period_number?: number;
+    start_time?: string;
+    end_time?: string;
+    subject?: string | null;
+    staff?: string | null;
+    room_code?: string;
+    is_break?: boolean;
+  }
+) {
+  const { data } = await apiClient.patch<TimetableSession>(
+    `/timetable/sessions/${sessionId}/`,
+    payload
+  );
+  return data;
+}
+
+export async function deleteTimetableSession(sessionId: string) {
+  await apiClient.delete(`/timetable/sessions/${sessionId}/`);
+}
+
 export async function listSaturdayOverrides() {
   const { data } = await apiClient.get<PaginatedResponse<SaturdayOverride>>(
     "/timetable/saturday-overrides/",

@@ -431,6 +431,24 @@ describe("Phase 2 & 3: Academics, Students, Excel Import, Subjects & Timetable",
     });
     expect(sessA.statusCode).toBe(201);
 
+    const sessAId = sessA.json().id;
+    const patchDraft = await app.inject({
+      method: "PATCH",
+      url: `/api/v1/timetable/sessions/${sessAId}/`,
+      payload: { room_code: "R101-LAB" },
+      headers: authHeaderForUser(admin.id),
+    });
+    expect(patchDraft.statusCode).toBe(200);
+    expect(patchDraft.json().room_code).toBe("R101-LAB");
+
+    const revertRoom = await app.inject({
+      method: "PATCH",
+      url: `/api/v1/timetable/sessions/${sessAId}/`,
+      payload: { room_code: "R101" },
+      headers: authHeaderForUser(admin.id),
+    });
+    expect(revertRoom.statusCode).toBe(200);
+
     const pubA = await app.inject({
       method: "POST",
       url: `/api/v1/timetable/versions/${vAId}/publish/`,
@@ -439,7 +457,15 @@ describe("Phase 2 & 3: Academics, Students, Excel Import, Subjects & Timetable",
     expect(pubA.statusCode).toBe(200);
     expect(pubA.json().status).toBe("PUBLISHED");
 
-    // Published timetable is immutable
+    // Published timetable is immutable (cannot POST or PATCH)
+    const patchPublished = await app.inject({
+      method: "PATCH",
+      url: `/api/v1/timetable/sessions/${sessAId}/`,
+      payload: { room_code: "R999" },
+      headers: authHeaderForUser(admin.id),
+    });
+    expect(patchPublished.statusCode).toBe(400);
+
     const editPublished = await app.inject({
       method: "POST",
       url: "/api/v1/timetable/sessions/",

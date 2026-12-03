@@ -218,90 +218,128 @@ export async function saveTestMarks(opts: {
   }>;
   user: AuthenticatedUser;
 }) {
-  return prisma.$transaction(async (tx) => {
-    const cycle = await tx.internalAssessmentCycle.findUnique({
-      where: { id: opts.cycleId },
-      include: {
-        tests: true,
-        class_section: { include: { course: { include: { department: true } } } },
-      },
-    });
-    if (!cycle) throw new ValidationError("Assessment cycle not found.");
-    if (cycle.status === "FINALIZED") {
-      throw new ValidationError(
-        "Cannot edit marks directly on a FINALIZED assessment cycle. Use audited mark correction."
-      );
-    }
-    await authorizeAssessmentMarker({ user: opts.user, cycle });
-
-    const validEnrollments = new Set(
-      (
-        await tx.studentEnrollment.findMany({
-          where: {
-            class_section_id: cycle.class_section_id,
-            status: { in: ["ACTIVE", "PROMOTED"] },
-            is_deleted: false,
-            student: { is_deleted: false },
-          },
-          select: { id: true },
-        })
-      ).map((e) => e.id)
-    );
-
-    const testsById = new Map(cycle.tests.map((t) => [t.id, t]));
-    for (const item of opts.entries) {
-      const test = testsById.get(item.assessment_test);
-      if (!test) {
-        throw new ValidationError(`AssessmentTest ${item.assessment_test} does not belong to this cycle.`);
-      }
-      if (!validEnrollments.has(item.student_enrollment)) {
-        throw new ValidationError(
-          `Student enrollment ${item.student_enrollment} does not belong to this class section.`
-        );
-      }
-
-      let obtainedStr: string | null = null;
-      if (item.status === "SCORED") {
-        if (item.obtained_marks === null || item.obtained_marks === undefined || item.obtained_marks === "") {
-          throw new ValidationError("obtained_marks is required when status is SCORED.");
-        }
-        let dec: Decimal;
-        try {
-          dec = new Decimal(String(item.obtained_marks));
-        } catch {
-          throw new ValidationError(`obtained_marks must be a valid number for ${test.name}.`);
-        }
-        const maxDec = new Decimal(test.max_marks.toString());
-        if (!dec.isFinite() || dec.lt(0) || dec.gt(maxDec)) {
-          throw new ValidationError(
-            `obtained_marks (${String(item.obtained_marks)}) must be between 0 and ${maxDec.toFixed(2)} for ${test.name}.`
-          );
-        }
-        obtainedStr = dec.toFixed(2);
-      }
-
-      await tx.studentTestMark.upsert({
-        where: {
-          assessment_test_id_student_enrollment_id: {
-            assessment_test_id: test.id,
-            student_enrollment_id: item.student_enrollment,
-          },
-        },
-        update: {
-          status: item.status,
-          obtained_marks: obtainedStr,
-          entered_by_id: opts.user.id,
-        },
-        create: {
-          assessment_test_id: test.id,
-          student_enrollment_id: item.student_enrollment,
-          status: item.status,
-          obtained_marks: obtainedStr,
-          entered_by_id: opts.user.id,
+  return prisma.$transaction(
+    async (tx) => {
+      const cycle = await tx.internalAssessmentCycle.findUnique({
+        where: { id: opts.cycleId },
+        include: {
+          tests: true,
+          class_section: { include: { course: { include: { department: true } } } },
         },
       });
-    }
-  });
+      if (!cycle) throw new ValidationError("Assessment cycle not found.");
+      if (cycle.status === "FINALIZED") {
+        throw new ValidationError(
+          "Cannot edit marks directly on a FINALIZED assessment cycle. Use audited mark correction."
+        );
+      }
+      await authorizeAssessmentMarker({ user: opts.user, cycle });
+
+      const validEnrollments = new Set(
+        (
+          await tx.studentEnrollment.findMany({
+            where: {
+              class_section_id: cycle.class_section_id,
+              status: { in: ["ACTIVE", "PROMOTED"] },
+              is_deleted: false,
+              student: { is_deleted: false },
+            },
+            select: { id: true },
+          })
+        ).map((e) => e.id)
+      );
+
+      const testsById = new Map(cycle.tests.map((t) => [t.id, t]));
+      const prepared: Array<{
+        testId: string;
+        enrollmentId: string;
+        status: string;
+        obtainedStr: string | null;
+      }> = [];
+
+      for (const item of opts.entries) {
+        const test = testsById.get(item.assessment_test);
+        if (!test) {
+          throw new ValidationError(`AssessmentTest ${item.assessment_test} does not belong to this cycle.`);
+        }
+        if (!validEnrollments.has(item.student_enrollment)) {
+          throw new ValidationError(
+            `Student enrollment ${item.student_enrollment} does not belong to this class section.`
+          );
+        }
+
+        let obtainedStr: string | null = null;
+        if (item.status === "SCORED") {
+          if (item.obtained_marks === null || item.obtained_marks === undefined || item.obtained_marks === "") {
+            throw new ValidationError("obtained_marks is required when status is SCORED.");
+          }
+          let dec: Decimal;
+          try {
+            dec = new Decimal(String(item.obtained_marks));
+          } catch {
+            throw new ValidationError(`obtained_marks must be a valid number for ${test.name}.`);
+          }
+          const maxDec = new Decimal(test.max_marks.toString());
+          if (!dec.isFinite() || dec.lt(0) || dec.gt(maxDec)) {
+            throw new ValidationError(
+              `obtained_marks (${String(item.obtained_marks)}) must be between 0 and ${maxDec.toFixed(2)} for ${test.name}.`
+            );
+          }
+          obtainedStr = dec.toFixed(2);
+        }
+
+        prepared.push({
+          testId: test.id,
+          enrollmentId: item.student_enrollment,
+          status: item.status,
+          obtainedStr,
+        });
+      }
+
+      if (!prepared.length) return;
+
+      // Batch-fetch existing marks so bulk saves don't hit per-row RTT timeouts on remote DBs
+      const existingMarks = await tx.studentTestMark.findMany({
+        where: { assessment_test_id: { in: cycle.tests.map((t) => t.id) } },
+        select: { id: true, assessment_test_id: true, student_enrollment_id: true },
+      });
+      const existingMap = new Map(
+        existingMarks.map((m) => [`${m.assessment_test_id}:${m.student_enrollment_id}`, m.id])
+      );
+
+      const toCreate: Prisma.StudentTestMarkCreateManyInput[] = [];
+      const toUpdate: Array<{ id: string; status: string; obtainedStr: string | null }> = [];
+      for (const row of prepared) {
+        const existingId = existingMap.get(`${row.testId}:${row.enrollmentId}`);
+        if (existingId) {
+          toUpdate.push({ id: existingId, status: row.status, obtainedStr: row.obtainedStr });
+        } else {
+          toCreate.push({
+            assessment_test_id: row.testId,
+            student_enrollment_id: row.enrollmentId,
+            status: row.status,
+            obtained_marks: row.obtainedStr,
+            entered_by_id: opts.user.id,
+          });
+        }
+      }
+
+      if (toCreate.length) {
+        await tx.studentTestMark.createMany({ data: toCreate });
+      }
+      for (const u of toUpdate) {
+        await tx.studentTestMark.update({
+          where: { id: u.id },
+          data: {
+            status: u.status,
+            obtained_marks: u.obtainedStr,
+            entered_by_id: opts.user.id,
+          },
+        });
+      }
+    },
+    { maxWait: 10000, timeout: 30000 }
+  );
 }
 
 export async function correctTestMark(opts: {
@@ -620,7 +658,15 @@ async function upsertFinalizedResultsTx(opts: {
   actorId: string;
   finalizedAt: Date;
 }) {
-  const saved = [];
+  const existing = await opts.tx.finalizedResult.findMany({
+    where: { cycle_id: opts.cycleId },
+    select: { id: true, student_enrollment_id: true },
+  });
+  const existingMap = new Map(existing.map((e) => [e.student_enrollment_id, e.id]));
+
+  const toCreate: Prisma.FinalizedResultCreateManyInput[] = [];
+  const toUpdate: Array<{ id: string; payload: Omit<Prisma.FinalizedResultUncheckedCreateInput, "id" | "cycle_id" | "student_enrollment_id"> }> = [];
+
   for (const row of opts.rows) {
     const enrId = String(row.student_enrollment);
     const payload = {
@@ -639,24 +685,33 @@ async function upsertFinalizedResultsTx(opts: {
       finalized_by_id: opts.actorId,
       finalized_at: opts.finalizedAt,
     };
-    const res = await opts.tx.finalizedResult.upsert({
-      where: {
-        cycle_id_student_enrollment_id: {
-          cycle_id: opts.cycleId,
-          student_enrollment_id: enrId,
-        },
-      },
-      update: payload,
-      create: {
+
+    const existingId = existingMap.get(enrId);
+    if (existingId) {
+      toUpdate.push({ id: existingId, payload });
+    } else {
+      toCreate.push({
         cycle_id: opts.cycleId,
         student_enrollment_id: enrId,
         ...payload,
-      },
-      include: { student_enrollment: { include: { student: true } } },
-    });
-    saved.push(res);
+      });
+    }
   }
-  return saved;
+
+  if (toCreate.length) {
+    await opts.tx.finalizedResult.createMany({ data: toCreate });
+  }
+  for (const u of toUpdate) {
+    await opts.tx.finalizedResult.update({
+      where: { id: u.id },
+      data: u.payload,
+    });
+  }
+
+  return opts.tx.finalizedResult.findMany({
+    where: { cycle_id: opts.cycleId },
+    include: { student_enrollment: { include: { student: true } } },
+  });
 }
 
 export async function finalizeAssessmentCycle(opts: {
@@ -682,33 +737,36 @@ export async function finalizeAssessmentCycle(opts: {
   }
 
   const now = new Date();
-  return prisma.$transaction(async (tx) => {
-    const saved = await upsertFinalizedResultsTx({
-      tx,
-      cycleId: existing.id,
-      ruleVersionId: existing.rule_version_id,
-      rows: preview.rows,
-      actorId: opts.actorId,
-      finalizedAt: now,
-    });
+  return prisma.$transaction(
+    async (tx) => {
+      const saved = await upsertFinalizedResultsTx({
+        tx,
+        cycleId: existing.id,
+        ruleVersionId: existing.rule_version_id,
+        rows: preview.rows,
+        actorId: opts.actorId,
+        finalizedAt: now,
+      });
 
-    await tx.internalAssessmentCycle.update({
-      where: { id: existing.id },
-      data: { status: "FINALIZED" },
-    });
+      await tx.internalAssessmentCycle.update({
+        where: { id: existing.id },
+        data: { status: "FINALIZED" },
+      });
 
-    await recordAuditLog({
-      actorId: opts.actorId,
-      universityId: existing.class_section.course.department.university_id,
-      action: AuditAction.FINALIZE,
-      entityType: "InternalAssessmentCycle",
-      entityId: existing.id,
-      afterState: { finalized_count: saved.length, rule_version_id: existing.rule_version_id },
-      request: opts.request,
-      tx,
-    });
-    return saved;
-  });
+      await recordAuditLog({
+        actorId: opts.actorId,
+        universityId: existing.class_section.course.department.university_id,
+        action: AuditAction.FINALIZE,
+        entityType: "InternalAssessmentCycle",
+        entityId: existing.id,
+        afterState: { finalized_count: saved.length, rule_version_id: existing.rule_version_id },
+        request: opts.request,
+        tx,
+      });
+      return saved;
+    },
+    { maxWait: 10000, timeout: 30000 }
+  );
 }
 
 export async function recalculateFinalizedCycle(opts: {
@@ -754,33 +812,36 @@ export async function recalculateFinalizedCycle(opts: {
   }
   const now = new Date();
 
-  return prisma.$transaction(async (tx) => {
-    await tx.internalAssessmentCycle.update({
-      where: { id: existing.id },
-      data: { rule_version_id: targetRv.id },
-    });
+  return prisma.$transaction(
+    async (tx) => {
+      await tx.internalAssessmentCycle.update({
+        where: { id: existing.id },
+        data: { rule_version_id: targetRv.id },
+      });
 
-    const updated = await upsertFinalizedResultsTx({
-      tx,
-      cycleId: existing.id,
-      ruleVersionId: targetRv.id,
-      rows: preview.rows,
-      actorId: opts.actorId,
-      finalizedAt: now,
-    });
+      const updated = await upsertFinalizedResultsTx({
+        tx,
+        cycleId: existing.id,
+        ruleVersionId: targetRv.id,
+        rows: preview.rows,
+        actorId: opts.actorId,
+        finalizedAt: now,
+      });
 
-    await recordAuditLog({
-      actorId: opts.actorId,
-      universityId: cycleUnivId,
-      action: AuditAction.RECALCULATE,
-      entityType: "InternalAssessmentCycle",
-      entityId: existing.id,
-      beforeState: { rule_version_id: prevRuleId },
-      afterState: { rule_version_id: targetRv.id, recalculated_count: updated.length },
-      reason: cleanReason,
-      request: opts.request,
-      tx,
-    });
-    return updated;
-  });
+      await recordAuditLog({
+        actorId: opts.actorId,
+        universityId: cycleUnivId,
+        action: AuditAction.RECALCULATE,
+        entityType: "InternalAssessmentCycle",
+        entityId: existing.id,
+        beforeState: { rule_version_id: prevRuleId },
+        afterState: { rule_version_id: targetRv.id, recalculated_count: updated.length },
+        reason: cleanReason,
+        request: opts.request,
+        tx,
+      });
+      return updated;
+    },
+    { maxWait: 10000, timeout: 30000 }
+  );
 }

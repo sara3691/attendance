@@ -14,6 +14,7 @@
     "prisma:sync-pg": "node scripts/sync-postgres-schema.mjs",
     "seed:superuser": "tsx src/cli/createsuperuser.ts",
     "seed:e2e": "tsx src/cli/seed_e2e.ts",
+    "seed:demo": "tsx src/cli/seed_demo.ts",
     "test": "node scripts/setup-test-client.mjs && vitest run",
     "typecheck": "tsc --noEmit"
   },

@@ -486,6 +486,23 @@ describe("Phase 4, 5 & 6: Attendance, Substitutions, Holidays, Rules, Best-of-Tw
     expect(dashRes.statusCode).toBe(200);
     expect(dashRes.json().total_students).toBe(2);
 
+    // Unscoped SUPER_ADMIN dashboard verifies consolidated $queryRaw table mappings
+    const superAdmin = await createUserWithRole({
+      email: "sa@gtu.edu",
+      username: "sadmin_rep",
+      full_name: "Super Admin",
+      password: "StrongPassword!123",
+      role: RoleChoices.SUPER_ADMIN,
+    });
+    const superDashRes = await app.inject({
+      method: "GET",
+      url: "/api/v1/reports/dashboard/",
+      headers: authHeaderForUser(superAdmin.id),
+    });
+    expect(superDashRes.statusCode).toBe(200);
+    expect(superDashRes.json().total_students).toBe(2);
+    expect(superDashRes.json().pending_leave_requests).toBe(0);
+
     const csvRes = await app.inject({
       method: "GET",
       url: "/api/v1/reports/export/?type=class_attendance&export_format=csv",

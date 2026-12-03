@@ -347,7 +347,7 @@ export async function getDashboardSummary(user: AuthenticatedUser) {
             (SELECT COUNT(*) FROM staff_profile WHERE is_deleted = ${false} AND is_active = ${true}) AS total_staff,
             (SELECT COUNT(*) FROM departments_department WHERE is_deleted = ${false}) AS total_departments,
             (SELECT COUNT(*) FROM academics_class_section WHERE is_deleted = ${false} AND is_active = ${true}) AS active_classes,
-            (SELECT COUNT(*) FROM leaves_request WHERE status = 'PENDING') AS pending_leaves,
+            (SELECT COUNT(*) FROM holidays_leave_request WHERE status = 'PENDING') AS pending_leaves,
             (SELECT COUNT(*) FROM substitutions_request WHERE status = 'PENDING') AS pending_subs,
             (SELECT COUNT(*) FROM students_enrollment_request WHERE status = 'PENDING') AS pending_enr_reqs
         `.then((rows) => {

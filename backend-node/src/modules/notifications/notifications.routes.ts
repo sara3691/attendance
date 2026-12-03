@@ -28,15 +28,16 @@ export async function notificationsRoutes(app: FastifyInstance) {
   app.get("/", { preHandler: [requireAuthenticated] }, async (request) => {
     const { page, pageSize, skip, take } = parsePagination(request);
     const where = { recipient_id: request.user!.id };
-    const [count, rows] = await Promise.all([
-      prisma.notification.count({ where }),
-      prisma.notification.findMany({
-        where,
-        orderBy: { created_at: "desc" },
-        skip,
-        take,
-      }),
-    ]);
+    const rows = await prisma.notification.findMany({
+      where,
+      orderBy: { created_at: "desc" },
+      skip,
+      take,
+    });
+    const count =
+      skip === 0 && rows.length < take
+        ? rows.length
+        : await prisma.notification.count({ where });
     return buildPaginatedResponse({
       count,
       results: rows.map(serializeNotification),

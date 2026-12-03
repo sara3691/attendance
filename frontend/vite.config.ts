@@ -15,11 +15,13 @@ export default defineConfig(({ mode }) => {
       },
     },
     build: {
+      target: "es2022",
+      cssMinify: true,
       rollupOptions: {
         output: {
           manualChunks: {
             "react-vendor": ["react", "react-dom", "react-router-dom"],
-            "charts-vendor": ["recharts"],
+            "query-vendor": ["@tanstack/react-query", "axios"],
           },
         },
       },

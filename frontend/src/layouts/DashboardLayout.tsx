@@ -205,7 +205,7 @@ export function DashboardLayout() {
   return (
     <div className="flex min-h-screen bg-background">
       {/* Desktop Sidebar */}
-      <aside className="hidden w-64 shrink-0 flex-col border-r bg-card md:flex">
+      <aside aria-label="Primary sidebar" className="hidden w-64 shrink-0 flex-col border-r bg-card md:flex">
         {SidebarContent}
       </aside>
 
@@ -217,7 +217,7 @@ export function DashboardLayout() {
             onClick={() => setMobileOpen(false)}
             aria-hidden="true"
           />
-          <aside className="relative z-10 flex h-full w-64 flex-col overflow-y-auto bg-card shadow-xl">
+          <aside aria-label="Mobile sidebar" className="relative z-10 flex h-full w-64 flex-col overflow-y-auto bg-card shadow-xl">
             {SidebarContent}
           </aside>
         </div>

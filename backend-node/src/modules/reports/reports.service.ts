@@ -314,69 +314,157 @@ export async function getDashboardSummary(user: AuthenticatedUser) {
       }
     : {};
 
+  const holidayWhere: Prisma.HolidayWhereInput = {
+    is_deleted: false,
+    date: today,
+    holiday_type: { not: "SPECIAL_WORKING_DAY" },
+    ...(univArr ? { university_id: { in: univArr } } : {}),
+  };
+
+  const fetchCountsPromise: Promise<{
+    totalStudents: number;
+    totalStaff: number;
+    totalDepartments: number;
+    activeClasses: number;
+    pendingLeaves: number;
+    pendingSubs: number;
+    pendingEnrollmentRequests: number;
+  }> =
+    !univArr && !deptArr
+      ? prisma.$queryRaw<
+          Array<{
+            total_students: bigint | number;
+            total_staff: bigint | number;
+            total_departments: bigint | number;
+            active_classes: bigint | number;
+            pending_leaves: bigint | number;
+            pending_subs: bigint | number;
+            pending_enr_reqs: bigint | number;
+          }>
+        >`
+          SELECT
+            (SELECT COUNT(*) FROM students_student WHERE is_deleted = ${false}) AS total_students,
+            (SELECT COUNT(*) FROM staff_profile WHERE is_deleted = ${false} AND is_active = ${true}) AS total_staff,
+            (SELECT COUNT(*) FROM departments_department WHERE is_deleted = ${false}) AS total_departments,
+            (SELECT COUNT(*) FROM academics_class_section WHERE is_deleted = ${false} AND is_active = ${true}) AS active_classes,
+            (SELECT COUNT(*) FROM leaves_request WHERE status = 'PENDING') AS pending_leaves,
+            (SELECT COUNT(*) FROM substitutions_request WHERE status = 'PENDING') AS pending_subs,
+            (SELECT COUNT(*) FROM students_enrollment_request WHERE status = 'PENDING') AS pending_enr_reqs
+        `.then((rows) => {
+          const r = rows[0]!;
+          return {
+            totalStudents: Number(r.total_students),
+            totalStaff: Number(r.total_staff),
+            totalDepartments: Number(r.total_departments),
+            activeClasses: Number(r.active_classes),
+            pendingLeaves: Number(r.pending_leaves),
+            pendingSubs: Number(r.pending_subs),
+            pendingEnrollmentRequests: Number(r.pending_enr_reqs),
+          };
+        })
+      : Promise.all([
+          prisma.student.count({ where: studentWhere }),
+          prisma.staffProfile.count({ where: staffWhere }),
+          prisma.department.count({ where: deptWhere }),
+          prisma.classSection.count({ where: classWhere }),
+          prisma.leaveRequest.count({ where: leaveWhere }),
+          prisma.substituteRequest.count({ where: subWhere }),
+          prisma.studentEnrollmentRequest.count({ where: enrReqWhere }),
+        ]).then(
+          ([
+            totalStudents,
+            totalStaff,
+            totalDepartments,
+            activeClasses,
+            pendingLeaves,
+            pendingSubs,
+            pendingEnrollmentRequests,
+          ]) => ({
+            totalStudents,
+            totalStaff,
+            totalDepartments,
+            activeClasses,
+            pendingLeaves,
+            pendingSubs,
+            pendingEnrollmentRequests,
+          })
+        );
+
   const [
-    totalStudents,
-    totalStaff,
-    totalDepartments,
-    activeClasses,
+    countsSummary,
     todaysSessionsRaw,
+    todaysHolidays,
     attGroups,
-    pendingLeaves,
-    pendingSubs,
-    pendingEnrollmentRequests,
     recentImports,
     recentAudit,
   ] = await Promise.all([
-    prisma.student.count({ where: studentWhere }),
-    prisma.staffProfile.count({ where: staffWhere }),
-    prisma.department.count({ where: deptWhere }),
-    prisma.classSection.count({ where: classWhere }),
+    fetchCountsPromise,
     prisma.attendanceSession.findMany({
       where: attSessionWhere,
-      include: { class_section: { include: { course: true } } },
+      select: {
+        id: true,
+        class_section_id: true,
+        start_time: true,
+        class_section: { select: { course: { select: { department_id: true } } } },
+      },
+    }),
+    prisma.holiday.findMany({
+      where: holidayWhere,
     }),
     prisma.studentAttendance.groupBy({
       by: ["status"],
       where: attRecordWhere,
       _count: { id: true },
     }),
-    prisma.leaveRequest.count({ where: leaveWhere }),
-    prisma.substituteRequest.count({ where: subWhere }),
-    prisma.studentEnrollmentRequest.count({ where: enrReqWhere }),
     prisma.excelImportJob.findMany({
       where: importWhere,
+      select: {
+        id: true,
+        original_filename: true,
+        status: true,
+        inserted_rows: true,
+        created_at: true,
+      },
       orderBy: { created_at: "desc" },
       take: 5,
     }),
     canSeeAudit
       ? prisma.auditLog.findMany({
           where: auditWhere,
-          include: { actor: { select: { username: true } } },
+          select: {
+            id: true,
+            action: true,
+            entity_type: true,
+            created_at: true,
+            actor: { select: { username: true } },
+          },
           orderBy: { created_at: "desc" },
           take: 8,
         })
       : Promise.resolve([]),
   ]);
 
-  let todaysSessions = todaysSessionsRaw.length;
-  if (todaysSessionsRaw.length > 0) {
-    const todaysHolidays = await prisma.holiday.findMany({
-      where: {
-        is_deleted: false,
-        date: today,
-        holiday_type: { not: "SPECIAL_WORKING_DAY" },
-        ...(univArr ? { university_id: { in: univArr } } : {}),
-      },
-    });
-    todaysSessions = todaysSessionsRaw.filter((s) => {
-      const matching = todaysHolidays.filter(
-        (h) =>
-          (h.class_section_id === null || h.class_section_id === s.class_section_id) &&
-          (h.department_id === null || h.department_id === s.class_section.course.department_id)
-      );
-      return !selectBlockingHoliday(matching, s.start_time);
-    }).length;
-  }
+  const {
+    totalStudents,
+    totalStaff,
+    totalDepartments,
+    activeClasses,
+    pendingLeaves,
+    pendingSubs,
+    pendingEnrollmentRequests,
+  } = countsSummary;
+
+  const todaysSessions =
+    todaysSessionsRaw.length === 0
+      ? 0
+      : todaysSessionsRaw.filter((s) => {
+          const matching = todaysHolidays.filter(
+            (h) =>
+              (h.class_section_id === null || h.class_section_id === s.class_section_id) &&
+              (h.department_id === null || h.department_id === s.class_section.course.department_id)
+          );
+          return !selectBlockingHoliday(matching, s.start_time);
+        }).length;
 
   const attCounts = new Map(attGroups.map((g) => [g.status, g._count.id]));
 

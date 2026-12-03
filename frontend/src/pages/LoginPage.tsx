@@ -21,7 +21,7 @@ type LoginFormValues = z.infer<typeof loginSchema>;
 
 export function LoginPage() {
   const navigate = useNavigate();
-  const { isAuthenticated, isLoading, setUser } = useAuth();
+  const { isSessionVerified, isLoading, setUser } = useAuth();
   const [serverError, setServerError] = useState<string | null>(null);
 
   const {
@@ -33,7 +33,7 @@ export function LoginPage() {
     defaultValues: { identifier: "", password: "" },
   });
 
-  if (!isLoading && isAuthenticated) {
+  if (!isLoading && isSessionVerified) {
     return <Navigate to="/dashboard" replace />;
   }
 

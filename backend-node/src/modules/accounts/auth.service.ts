@@ -12,6 +12,48 @@ export const MAX_FAILED_LOGIN_ATTEMPTS = 5;
 export const LOCKOUT_DURATION_MINUTES = 15;
 const ACCESS_TOKEN_TTL_SECONDS = 15 * 60;
 const REFRESH_TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60;
+const AUTH_CACHE_TTL_MS = 5000;
+const AUTH_CACHE_MAX_ENTRIES = 500;
+
+interface CachedAuthEntry {
+  user: AuthenticatedUser;
+  sessionExpiresAtMs?: number;
+  cachedAtMs: number;
+}
+
+const sessionAuthCache = new Map<string, CachedAuthEntry>();
+const jwtUserCache = new Map<string, CachedAuthEntry>();
+
+export function invalidateAuthCache(opts?: { userId?: string; sessionId?: string }): void {
+  if (!opts || (!opts.userId && !opts.sessionId)) {
+    sessionAuthCache.clear();
+    jwtUserCache.clear();
+    return;
+  }
+  if (opts.sessionId) {
+    sessionAuthCache.delete(opts.sessionId);
+  }
+  if (opts.userId) {
+    jwtUserCache.delete(opts.userId);
+    for (const [sid, entry] of sessionAuthCache.entries()) {
+      if (entry.user.id === opts.userId) {
+        sessionAuthCache.delete(sid);
+      }
+    }
+  }
+}
+
+function setBoundedCache(
+  cache: Map<string, CachedAuthEntry>,
+  key: string,
+  entry: CachedAuthEntry
+): void {
+  if (cache.size >= AUTH_CACHE_MAX_ENTRIES) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey) cache.delete(oldestKey);
+  }
+  cache.set(key, entry);
+}
 
 const COMMON_PASSWORDS = new Set([
   "password",
@@ -256,7 +298,10 @@ export async function logoutSession(opts: {
     });
   }
   if (opts.sessionId) {
+    invalidateAuthCache({ sessionId: opts.sessionId, userId: opts.user?.id });
     await prisma.userSession.deleteMany({ where: { id: opts.sessionId } });
+  } else if (opts.user) {
+    invalidateAuthCache({ userId: opts.user.id });
   }
 }
 
@@ -274,6 +319,7 @@ export async function changeUserPassword(opts: {
   const nextHash = await hashPassword(opts.newPassword);
   const nextAuthHash = computeSessionAuthHash(nextHash);
 
+  invalidateAuthCache({ userId: opts.user.id });
   await prisma.$transaction(async (tx) => {
     await tx.user.update({
       where: { id: opts.user.id },
@@ -315,6 +361,7 @@ export async function adminResetUserPassword(opts: {
   validatePasswordStrength(opts.newPassword, targetUser);
   const nextHash = await hashPassword(opts.newPassword);
 
+  invalidateAuthCache({ userId: targetUser.id });
   await prisma.$transaction(async (tx) => {
     await tx.user.update({
       where: { id: targetUser.id },
@@ -468,6 +515,17 @@ export async function authenticateWithJwt(token: string): Promise<AuthenticatedU
   if (decoded.type !== "access" || !decoded.sub) {
     throw new AuthenticationError("Invalid token type.");
   }
+  const now = Date.now();
+  if (!env.isTest) {
+    const cached = jwtUserCache.get(decoded.sub);
+    if (cached && now - cached.cachedAtMs < AUTH_CACHE_TTL_MS) {
+      if (isTokenRevokedByPasswordChange(decoded, cached.user.password_changed_at)) {
+        jwtUserCache.delete(decoded.sub);
+        throw new AuthenticationError("Token invalidated due to password change.");
+      }
+      return cached.user;
+    }
+  }
   const user = await prisma.user.findUnique({
     where: { id: decoded.sub },
     include: { role_assignments: true },
@@ -478,12 +536,27 @@ export async function authenticateWithJwt(token: string): Promise<AuthenticatedU
   if (isTokenRevokedByPasswordChange(decoded, user.password_changed_at)) {
     throw new AuthenticationError("Token invalidated due to password change.");
   }
+  if (!env.isTest) {
+    setBoundedCache(jwtUserCache, decoded.sub, { user, cachedAtMs: now });
+  }
   return user;
 }
 
 export async function authenticateWithSessionCookie(
   sessionId: string
 ): Promise<AuthenticatedUser | null> {
+  const now = Date.now();
+  if (!env.isTest) {
+    const cached = sessionAuthCache.get(sessionId);
+    if (cached && now - cached.cachedAtMs < AUTH_CACHE_TTL_MS) {
+      if (cached.sessionExpiresAtMs && cached.sessionExpiresAtMs <= now) {
+        sessionAuthCache.delete(sessionId);
+      } else if (cached.user.is_active) {
+        return cached.user;
+      }
+    }
+  }
+
   const session = await prisma.userSession.findUnique({
     where: { id: sessionId },
     include: {
@@ -493,7 +566,8 @@ export async function authenticateWithSessionCookie(
     },
   });
   if (!session) return null;
-  if (session.expires_at.getTime() <= Date.now()) {
+  const expiresAtMs = session.expires_at.getTime();
+  if (expiresAtMs <= now) {
     await prisma.userSession.deleteMany({ where: { id: sessionId } });
     return null;
   }
@@ -501,6 +575,13 @@ export async function authenticateWithSessionCookie(
   const expectedAuthHash = computeSessionAuthHash(session.user.password);
   if (session.auth_hash !== expectedAuthHash) {
     return null;
+  }
+  if (!env.isTest) {
+    setBoundedCache(sessionAuthCache, sessionId, {
+      user: session.user,
+      sessionExpiresAtMs: expiresAtMs,
+      cachedAtMs: now,
+    });
   }
   return session.user;
 }

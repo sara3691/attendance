@@ -65,7 +65,7 @@ export async function buildApp(opts?: { logger?: boolean; rateLimitMax?: number 
   });
 
   await app.register(cookie);
-  await app.register(compress, { global: true, threshold: 1024 });
+  await app.register(compress, { global: true, threshold: 256 });
   await app.register(multipart, { limits: { fileSize: 10 * 1024 * 1024, files: 1 } });
 
   // Register auth hooks BEFORE rateLimit so req.user is populated for keyGenerator

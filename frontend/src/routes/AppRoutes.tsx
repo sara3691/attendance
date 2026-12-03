@@ -2,6 +2,7 @@ import { lazy, Suspense } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
 import { useAuth } from "@/features/auth/AuthContext";
 import { DashboardLayout } from "@/layouts/DashboardLayout";
+import { DashboardPage } from "@/pages/DashboardPage";
 import { LoginPage } from "@/pages/LoginPage";
 import type { UserRole } from "@/types/auth";
 
@@ -9,7 +10,6 @@ const AcademicsPage = lazy(() => import("@/pages/AcademicsPage").then((m) => ({ 
 const AssessmentsPage = lazy(() => import("@/pages/AssessmentsPage").then((m) => ({ default: m.AssessmentsPage })));
 const AttendancePage = lazy(() => import("@/pages/AttendancePage").then((m) => ({ default: m.AttendancePage })));
 const AuditLogsPage = lazy(() => import("@/pages/AuditLogsPage").then((m) => ({ default: m.AuditLogsPage })));
-const DashboardPage = lazy(() => import("@/pages/DashboardPage").then((m) => ({ default: m.DashboardPage })));
 const LeavesAndHolidaysPage = lazy(() =>
   import("@/pages/LeavesAndHolidaysPage").then((m) => ({ default: m.LeavesAndHolidaysPage }))
 );

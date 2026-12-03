@@ -1,25 +1,20 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useAuth } from "@/features/auth/AuthContext";
 import { fetchDashboardSummary } from "@/features/reports/reportsApi";
 
+const BAR_COLORS: Record<string, string> = {
+  PRESENT: "bg-blue-700",
+  ABSENT: "bg-rose-700",
+  OD: "bg-emerald-700",
+  EXEMPTED: "bg-amber-700",
+  PENDING: "bg-slate-600",
+};
+
 export function DashboardPage() {
   const { user } = useAuth();
   const dash = useQuery({ queryKey: ["dashboard-summary"], queryFn: fetchDashboardSummary });
-
-  if (dash.isLoading) {
-    return <p className="text-sm text-muted-foreground">Loading live dashboard metrics...</p>;
-  }
 
   const data = dash.data;
 
@@ -34,7 +29,7 @@ export function DashboardPage() {
         <div className="grid gap-4 sm:grid-cols-3">
           <Card><CardHeader><CardTitle className="text-sm text-muted-foreground">Assigned Classes</CardTitle></CardHeader><CardContent><p className="text-3xl font-bold">{data.assigned_classes_count}</p></CardContent></Card>
           <Card><CardHeader><CardTitle className="text-sm text-muted-foreground">Assigned Subjects</CardTitle></CardHeader><CardContent><p className="text-3xl font-bold">{data.assigned_subjects_count}</p></CardContent></Card>
-          <Card><CardHeader><CardTitle className="text-sm text-muted-foreground">Pending Attendance Tasks</CardTitle></CardHeader><CardContent><p className="text-3xl font-bold text-amber-600">{data.attendance_tasks.length}</p></CardContent></Card>
+          <Card><CardHeader><CardTitle className="text-sm text-muted-foreground">Pending Attendance Tasks</CardTitle></CardHeader><CardContent><p className="text-3xl font-bold text-amber-700">{data.attendance_tasks.length}</p></CardContent></Card>
         </div>
 
         <div className="grid gap-6 lg:grid-cols-2">
@@ -57,7 +52,7 @@ export function DashboardPage() {
           </Card>
 
           <Card>
-            <CardHeader><CardTitle className="text-base">Recent Leave & Substitute Status</CardTitle></CardHeader>
+            <CardHeader><CardTitle className="text-base">Recent Leave &amp; Substitute Status</CardTitle></CardHeader>
             <CardContent className="space-y-3 text-sm">
               <div>
                 <p className="font-semibold text-xs uppercase text-muted-foreground mb-1">Leaves</p>
@@ -80,43 +75,69 @@ export function DashboardPage() {
     );
   }
 
-  const admin = data;
+  const admin = data?.role_view === "ADMIN" ? data : undefined;
   const chartData = admin
     ? Object.entries(admin.attendance_summary).map(([name, count]) => ({ name, count }))
-    : [];
+    : [
+        { name: "PRESENT", count: 0 },
+        { name: "ABSENT", count: 0 },
+        { name: "OD", count: 0 },
+        { name: "EXEMPTED", count: 0 },
+        { name: "PENDING", count: 0 },
+      ];
+  const maxBar = Math.max(1, ...chartData.map((d) => d.count));
 
   return (
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-bold tracking-tight">University Administration Dashboard</h1>
-        <p className="text-sm text-muted-foreground">Live ERP overview — {admin?.date} (Asia/Kolkata)</p>
+        <p className="text-sm text-muted-foreground">
+          {dash.isLoading && !admin
+            ? "Loading live ERP metrics (Asia/Kolkata)..."
+            : `Live ERP overview — ${admin?.date ?? "Today"} (Asia/Kolkata)`}
+        </p>
       </div>
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Card><CardHeader><CardTitle className="text-sm text-muted-foreground">Total Students</CardTitle></CardHeader><CardContent><p className="text-3xl font-bold">{admin?.total_students ?? 0}</p></CardContent></Card>
         <Card><CardHeader><CardTitle className="text-sm text-muted-foreground">Total Staff</CardTitle></CardHeader><CardContent><p className="text-3xl font-bold">{admin?.total_staff ?? 0}</p></CardContent></Card>
         <Card><CardHeader><CardTitle className="text-sm text-muted-foreground">Departments / Classes</CardTitle></CardHeader><CardContent><p className="text-3xl font-bold">{admin?.total_departments ?? 0} / {admin?.active_classes ?? 0}</p></CardContent></Card>
-        <Card><CardHeader><CardTitle className="text-sm text-muted-foreground">Pending Approvals (Leave / Sub / Enroll)</CardTitle></CardHeader><CardContent><p className="text-3xl font-bold text-amber-600">{admin?.pending_leave_requests ?? 0} / {admin?.pending_substitute_requests ?? 0} / {admin?.pending_enrollment_requests ?? 0}</p></CardContent></Card>
+        <Card><CardHeader><CardTitle className="text-sm text-muted-foreground">Pending Approvals (Leave / Sub / Enroll)</CardTitle></CardHeader><CardContent><p className="text-3xl font-bold text-amber-700">{admin?.pending_leave_requests ?? 0} / {admin?.pending_substitute_requests ?? 0} / {admin?.pending_enrollment_requests ?? 0}</p></CardContent></Card>
       </div>
 
       <div className="grid gap-6 lg:grid-cols-2">
         <Card>
           <CardHeader><CardTitle className="text-base">Attendance Distribution</CardTitle></CardHeader>
-          <CardContent className="h-64">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={chartData}>
-                <CartesianGrid strokeDasharray="3 3" />
-                <XAxis dataKey="name" fontSize={12} />
-                <YAxis allowDecimals={false} fontSize={12} />
-                <Tooltip />
-                <Bar dataKey="count" fill="#1d4ed8" radius={[4, 4, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
+          <CardContent className="h-64 flex flex-col justify-end gap-3">
+            <div
+              role="img"
+              aria-label="Attendance status counts bar chart"
+              className="flex h-48 items-end justify-around gap-3 border-b border-l px-3 pt-4"
+            >
+              {chartData.map((item) => {
+                const heightPct = item.count === 0 ? 4 : Math.max(8, Math.round((item.count / maxBar) * 100));
+                return (
+                  <div key={item.name} className="flex flex-1 flex-col items-center justify-end h-full gap-1.5">
+                    <span className="text-xs font-semibold tabular-nums text-foreground">{item.count}</span>
+                    <div
+                      className={`w-full max-w-[44px] rounded-t transition-all duration-300 ${BAR_COLORS[item.name] ?? "bg-primary"}`}
+                      style={{ height: `${heightPct}%` }}
+                      title={`${item.name}: ${item.count}`}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+            <div className="flex justify-around gap-3 px-3 text-[11px] font-medium text-muted-foreground">
+              {chartData.map((item) => (
+                <span key={item.name} className="flex-1 text-center truncate">{item.name}</span>
+              ))}
+            </div>
           </CardContent>
         </Card>
 
         <Card>
-          <CardHeader><CardTitle className="text-base">Recent Excel Imports & Audit Activity</CardTitle></CardHeader>
+          <CardHeader><CardTitle className="text-base">Recent Excel Imports &amp; Audit Activity</CardTitle></CardHeader>
           <CardContent className="space-y-4 text-sm">
             <div>
               <p className="font-semibold text-xs uppercase text-muted-foreground mb-1">Recent Imports</p>

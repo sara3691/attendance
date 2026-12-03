@@ -6,6 +6,7 @@ import { prisma } from "../../db/prisma.js";
 import {
   adminResetUserPassword,
   hashPassword,
+  invalidateAuthCache,
   validatePasswordStrength,
 } from "../accounts/auth.service.js";
 import {
@@ -346,6 +347,7 @@ export async function staffRoutes(app: FastifyInstance) {
         tx,
       });
     });
+    invalidateAuthCache({ userId: existing.user_id });
     return reply.status(204).send();
   });
 }

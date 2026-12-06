@@ -17,7 +17,7 @@ import { AuditAction, recordAuditLog } from "../audit/audit.service.js";
 import { NotificationCategory, notifyUser } from "../notifications/notifications.service.js";
 
 const studentCreateSchema = z.object({
-  department: z.string().uuid(),
+  department: z.string().uuid().optional(),
   registration_number: z.string().trim().min(1).max(64),
   full_name: z.string().trim().min(1).max(150),
   class_section: z.string().uuid(),
@@ -26,6 +26,28 @@ const studentCreateSchema = z.object({
   phone: z.string().trim().max(32).optional().default(""),
   guardian_name: z.string().trim().max(150).optional().default(""),
   roll_number: z.string().trim().max(32).optional().default(""),
+  metadata: z.record(z.unknown()).optional().default({}),
+});
+
+const studentUpdateSchema = z.object({
+  full_name: z.string().trim().min(1).max(150).optional(),
+  date_of_birth: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  email: z.string().trim().email().or(z.literal("")).optional(),
+  phone: z.string().trim().max(32).optional(),
+  guardian_name: z.string().trim().max(150).optional(),
+  metadata: z.record(z.unknown()).optional(),
+  is_active: z.boolean().optional(),
+});
+
+const customFieldCreateSchema = z.object({
+  department: z.string().uuid().optional(),
+  label: z.string().trim().min(1).max(80),
+  field_type: z
+    .enum(["TEXT", "NUMBER", "DATE", "EMAIL", "PHONE", "TEXTAREA", "SELECT", "BOOLEAN"])
+    .default("TEXT"),
+  options: z.array(z.string().trim().min(1)).optional().default([]),
+  placeholder: z.string().trim().max(120).optional().default(""),
+  is_required: z.boolean().optional().default(false),
 });
 
 const promoteSchema = z.object({
@@ -148,6 +170,125 @@ const studentInclude = {
 
 type StudentWithIncludes = Prisma.StudentGetPayload<{ include: typeof studentInclude }>;
 
+function serializeCustomField(f: {
+  id: string;
+  university_id: string;
+  department_id: string;
+  field_key: string;
+  label: string;
+  field_type: string;
+  options: Prisma.JsonValue;
+  placeholder: string;
+  is_required: boolean;
+  sort_order: number;
+  is_active: boolean;
+  created_at: Date;
+}) {
+  return {
+    id: f.id,
+    university: f.university_id,
+    department: f.department_id,
+    field_key: f.field_key,
+    label: f.label,
+    field_type: f.field_type,
+    options: Array.isArray(f.options) ? (f.options as string[]) : [],
+    placeholder: f.placeholder,
+    is_required: f.is_required,
+    sort_order: f.sort_order,
+    is_active: f.is_active,
+    created_at: f.created_at.toISOString(),
+  };
+}
+
+async function resolveTargetDepartmentForUser(
+  user: NonNullable<import("fastify").FastifyRequest["user"]>,
+  explicitDeptId?: string
+) {
+  const univIds = getScopedUniversityIds(user);
+  const deptIds = getScopedDepartmentIds(user);
+
+  if (explicitDeptId) {
+    const dept = await prisma.department.findFirst({
+      where: { id: explicitDeptId, is_deleted: false },
+    });
+    if (!dept) throw new NotFoundError("Department not found.");
+    if (univIds !== null && !univIds.has(dept.university_id)) {
+      throw new PermissionDeniedError("Cannot access another university's department.");
+    }
+    if (deptIds !== null && !deptIds.has(dept.id)) {
+      throw new PermissionDeniedError("Cannot access another department.");
+    }
+    return dept;
+  }
+
+  const dept = await prisma.department.findFirst({
+    where: {
+      is_deleted: false,
+      ...(univIds !== null ? { university_id: { in: Array.from(univIds) } } : {}),
+      ...(deptIds !== null ? { id: { in: Array.from(deptIds) } } : {}),
+    },
+    orderBy: { created_at: "asc" },
+  });
+  if (!dept) throw new NotFoundError("No active department found.");
+  return dept;
+}
+
+async function validateAndNormalizeCustomMetadata(
+  departmentId: string,
+  rawMeta: Record<string, unknown> | undefined
+): Promise<Record<string, unknown>> {
+  const clean: Record<string, unknown> = { ...(rawMeta ?? {}) };
+  const defs = await prisma.studentFieldDefinition.findMany({
+    where: { department_id: departmentId, is_active: true },
+    orderBy: [{ sort_order: "asc" }, { created_at: "asc" }],
+  });
+
+  for (const def of defs) {
+    const val = clean[def.field_key];
+    const isEmpty =
+      val === undefined || val === null || (typeof val === "string" && val.trim() === "");
+
+    if (def.is_required) {
+      if (def.field_type === "BOOLEAN") {
+        if (val !== true && val !== "true") {
+          throw new ValidationError({
+            [def.field_key]: `${def.label} is required.`,
+          });
+        }
+      } else if (isEmpty) {
+        throw new ValidationError({
+          [def.field_key]: `${def.label} is required.`,
+        });
+      }
+    }
+
+    if (isEmpty) continue;
+
+    if (def.field_type === "NUMBER" && Number.isNaN(Number(val))) {
+      throw new ValidationError({
+        [def.field_key]: `${def.label} must be a valid number.`,
+      });
+    }
+    if (def.field_type === "DATE" && !isValidCalendarDate(String(val))) {
+      throw new ValidationError({
+        [def.field_key]: `${def.label} must be a valid YYYY-MM-DD date.`,
+      });
+    }
+    if (def.field_type === "SELECT" && Array.isArray(def.options) && def.options.length > 0) {
+      const allowed = new Set((def.options as string[]).map(String));
+      if (!allowed.has(String(val))) {
+        throw new ValidationError({
+          [def.field_key]: `${def.label} must match one of the configured options.`,
+        });
+      }
+    }
+    if (def.field_type === "BOOLEAN") {
+      clean[def.field_key] = val === true || val === "true";
+    }
+  }
+  return clean;
+}
+
 function serializeStudent(s: StudentWithIncludes) {
   return {
     id: s.id,
@@ -161,6 +302,8 @@ function serializeStudent(s: StudentWithIncludes) {
     phone: s.phone,
     guardian_name: s.guardian_name,
     metadata: s.metadata,
+    qr_token: s.qr_token,
+    qr_payload: `PUCS:STU:${s.qr_token}`,
     is_active: s.is_active,
     enrollments: s.enrollments.map(serializeEnrollment),
     created_at: s.created_at.toISOString(),
@@ -614,29 +757,117 @@ export async function studentsRoutes(app: FastifyInstance) {
     });
   });
 
+  // ---- Dynamic Custom Student Fields ----
+  app.get("/custom-fields/", { preHandler: [requireTeachingStaffOrAbove] }, async (request) => {
+    const univIds = getScopedUniversityIds(request.user!);
+    const deptIds = getScopedDepartmentIds(request.user!);
+    const rows = await prisma.studentFieldDefinition.findMany({
+      where: {
+        is_active: true,
+        ...(univIds !== null ? { university_id: { in: Array.from(univIds) } } : {}),
+        ...(deptIds !== null ? { department_id: { in: Array.from(deptIds) } } : {}),
+      },
+      orderBy: [{ sort_order: "asc" }, { created_at: "asc" }],
+    });
+    return rows.map(serializeCustomField);
+  });
+
+  app.post("/custom-fields/", { preHandler: [requireDepartmentAdminOrAbove] }, async (request, reply) => {
+    const body = customFieldCreateSchema.parse(request.body);
+    if (body.field_type === "SELECT" && body.options.length === 0) {
+      throw new ValidationError({
+        options: "Select fields require at least one dropdown option.",
+      });
+    }
+    const dept = await resolveTargetDepartmentForUser(request.user!, body.department);
+    const baseKey =
+      body.label
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "_")
+        .replace(/^_|_$/g, "")
+        .slice(0, 48) || "custom_field";
+
+    let fieldKey = baseKey;
+    const existingAll = await prisma.studentFieldDefinition.findMany({
+      where: { department_id: dept.id },
+      select: { id: true, field_key: true, is_active: true, sort_order: true },
+    });
+    const activeConflict = existingAll.find((f) => f.field_key === fieldKey && f.is_active);
+    if (activeConflict) {
+      throw new ValidationError({
+        label: `Custom field '${body.label}' already exists.`,
+      });
+    }
+    let suffix = 2;
+    while (existingAll.some((f) => f.field_key === fieldKey)) {
+      fieldKey = `${baseKey}_${suffix}`;
+      suffix += 1;
+    }
+
+    const maxOrder = existingAll.reduce((mx, f) => Math.max(mx, f.sort_order), 0);
+    const created = await prisma.studentFieldDefinition.create({
+      data: {
+        university_id: dept.university_id,
+        department_id: dept.id,
+        field_key: fieldKey,
+        label: body.label,
+        field_type: body.field_type,
+        options: body.field_type === "SELECT" ? body.options : [],
+        placeholder: body.placeholder,
+        is_required: body.is_required,
+        sort_order: maxOrder + 1,
+        is_active: true,
+        created_by_id: request.user!.id,
+      },
+    });
+    await recordAuditLog({
+      actorId: request.user!.id,
+      universityId: dept.university_id,
+      action: AuditAction.CREATE,
+      entityType: "StudentFieldDefinition",
+      entityId: created.id,
+      afterState: { field_key: created.field_key, field_type: created.field_type },
+      request,
+    });
+    return reply.status(201).send(serializeCustomField(created));
+  });
+
+  app.delete("/custom-fields/:pk/", { preHandler: [requireDepartmentAdminOrAbove] }, async (request, reply) => {
+    const { pk } = request.params as { pk: string };
+    const univIds = getScopedUniversityIds(request.user!);
+    const deptIds = getScopedDepartmentIds(request.user!);
+    const existing = await prisma.studentFieldDefinition.findFirst({
+      where: {
+        id: pk,
+        is_active: true,
+        ...(univIds !== null ? { university_id: { in: Array.from(univIds) } } : {}),
+        ...(deptIds !== null ? { department_id: { in: Array.from(deptIds) } } : {}),
+      },
+    });
+    if (!existing) throw new NotFoundError("Custom student field not found.");
+    await prisma.studentFieldDefinition.update({
+      where: { id: existing.id },
+      data: { is_active: false },
+    });
+    return reply.status(204).send();
+  });
+
   app.post("/", { preHandler: [requireDepartmentAdminOrAbove] }, async (request, reply) => {
     const body = studentCreateSchema.parse(request.body);
     if (body.date_of_birth && !isValidCalendarDate(body.date_of_birth)) {
       throw new ValidationError({ date_of_birth: "Invalid calendar date of birth." });
     }
-    const [department, classSection] = await Promise.all([
-      prisma.department.findFirst({ where: { id: body.department, is_deleted: false } }),
-      prisma.classSection.findFirst({
-        where: { id: body.class_section, is_deleted: false },
-        include: { course: true, semester: true },
-      }),
-    ]);
-    if (!department) throw new NotFoundError("Department not found.");
+    const classSection = await prisma.classSection.findFirst({
+      where: { id: body.class_section, is_deleted: false },
+      include: { course: true, semester: true },
+    });
     if (!classSection) throw new NotFoundError("Class section not found.");
 
-    const univIds = getScopedUniversityIds(request.user!);
-    if (univIds !== null && !univIds.has(department.university_id)) {
-      throw new PermissionDeniedError("Cannot create students in another university.");
-    }
-    const deptIds = getScopedDepartmentIds(request.user!);
-    if (deptIds !== null && !deptIds.has(department.id)) {
-      throw new PermissionDeniedError("Cannot create students in another department.");
-    }
+    const department = await resolveTargetDepartmentForUser(
+      request.user!,
+      body.department || classSection.course.department_id
+    );
+
     if (classSection.course.department_id !== department.id) {
       throw new ValidationError({
         class_section: "Selected class section does not belong to the specified department.",
@@ -653,6 +884,8 @@ export async function studentsRoutes(app: FastifyInstance) {
       });
     }
 
+    const normalizedMeta = await validateAndNormalizeCustomMetadata(department.id, body.metadata);
+
     const created = await prisma.$transaction(async (tx) => {
       const student = await tx.student.create({
         data: {
@@ -664,7 +897,7 @@ export async function studentsRoutes(app: FastifyInstance) {
           email: body.email.trim(),
           phone: body.phone.trim(),
           guardian_name: body.guardian_name.trim(),
-          metadata: {},
+          metadata: normalizedMeta as Prisma.InputJsonValue,
         },
       });
       const enrollment = await tx.studentEnrollment.create({
@@ -695,6 +928,44 @@ export async function studentsRoutes(app: FastifyInstance) {
     });
 
     return reply.status(201).send(serializeStudent(created));
+  });
+
+  app.patch("/:pk/", { preHandler: [requireDepartmentAdminOrAbove] }, async (request) => {
+    const { pk } = request.params as { pk: string };
+    const where = buildStudentWhere(request.user!, {});
+    const existing = await prisma.student.findFirst({ where: { ...where, id: pk } });
+    if (!existing) throw new NotFoundError("Student not found.");
+
+    const body = studentUpdateSchema.parse(request.body);
+    if (body.date_of_birth && !isValidCalendarDate(body.date_of_birth)) {
+      throw new ValidationError({ date_of_birth: "Invalid calendar date of birth." });
+    }
+
+    const baseMeta =
+      existing.metadata && typeof existing.metadata === "object" && !Array.isArray(existing.metadata)
+        ? (existing.metadata as Record<string, unknown>)
+        : {};
+    const mergedMeta = body.metadata
+      ? await validateAndNormalizeCustomMetadata(existing.department_id, {
+          ...baseMeta,
+          ...body.metadata,
+        })
+      : undefined;
+
+    const updated = await prisma.student.update({
+      where: { id: existing.id },
+      data: {
+        ...(body.full_name !== undefined ? { full_name: body.full_name.trim() } : {}),
+        ...(body.date_of_birth !== undefined ? { date_of_birth: body.date_of_birth } : {}),
+        ...(body.email !== undefined ? { email: body.email.trim() } : {}),
+        ...(body.phone !== undefined ? { phone: body.phone.trim() } : {}),
+        ...(body.guardian_name !== undefined ? { guardian_name: body.guardian_name.trim() } : {}),
+        ...(body.is_active !== undefined ? { is_active: body.is_active } : {}),
+        ...(mergedMeta !== undefined ? { metadata: mergedMeta as Prisma.InputJsonValue } : {}),
+      },
+      include: studentInclude,
+    });
+    return serializeStudent(updated);
   });
 
   app.get("/:pk/", { preHandler: [requireTeachingStaffOrAbove] }, async (request) => {

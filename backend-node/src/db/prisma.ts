@@ -1,7 +1,28 @@
 import { PrismaClient } from "@prisma/client";
 import { env } from "../config/env.js";
 
+function withPostgresTimeouts(url: string): string {
+  if (!url.startsWith("postgres")) return url;
+  try {
+    const parsed = new URL(url);
+    if (!parsed.searchParams.has("connect_timeout")) {
+      parsed.searchParams.set("connect_timeout", "30");
+    }
+    if (!parsed.searchParams.has("pool_timeout")) {
+      parsed.searchParams.set("pool_timeout", "60");
+    }
+    return parsed.toString();
+  } catch {
+    return url;
+  }
+}
+
 export const prisma = new PrismaClient({
+  datasources: {
+    db: {
+      url: withPostgresTimeouts(env.databaseUrl),
+    },
+  },
   log: env.nodeEnv === "development" ? ["warn", "error"] : ["error"],
 });
 

@@ -5,7 +5,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
-import { listDepartments, listUniversities } from "@/features/academics/academicsApi";
+import { listUniversities } from "@/features/academics/academicsApi";
 import { useAuth } from "@/features/auth/AuthContext";
 import {
   createHoliday,
@@ -31,7 +31,7 @@ export function LeavesAndHolidaysPage() {
   const substitutions = useQuery({ queryKey: ["substitutions"], queryFn: listSubstitutions });
   const holidays = useQuery({ queryKey: ["holidays"], queryFn: listHolidays });
   const universities = useQuery({ queryKey: ["universities"], queryFn: listUniversities, enabled: isAdmin });
-  const departments = useQuery({ queryKey: ["departments"], queryFn: listDepartments, enabled: isAdmin });
+  const defaultUnivId = universities.data?.[0]?.id || "";
   const staffDirectory = useQuery({ queryKey: ["staff"], queryFn: () => listStaff(), enabled: isAdmin });
   const staffList = useQuery({ queryKey: ["staff-colleagues"], queryFn: listStaffColleagues });
   const mySchedule = useQuery({ queryKey: ["my-schedule"], queryFn: fetchMyPersonalSchedule });
@@ -57,8 +57,6 @@ export function LeavesAndHolidaysPage() {
   });
 
   const [holForm, setHolForm] = useState({
-    university: "",
-    department: "",
     date: "",
     holiday_type: "FULL_DAY" as "FULL_DAY" | "HALF_DAY_MORNING" | "HALF_DAY_AFTERNOON" | "SPECIAL_WORKING_DAY",
     title: "",
@@ -109,8 +107,8 @@ export function LeavesAndHolidaysPage() {
   const holMut = useMutation({
     mutationFn: () =>
       createHoliday({
-        university: holForm.university,
-        department: holForm.department || null,
+        university: defaultUnivId,
+        department: null,
         date: holForm.date,
         holiday_type: holForm.holiday_type,
         title: holForm.title,
@@ -132,10 +130,6 @@ export function LeavesAndHolidaysPage() {
     },
     onError: (err) => setFeedback({ type: "err", msg: extractApiErrorMessage(err) }),
   });
-
-  const filteredHolDepts = (departments.data || []).filter(
-    (d) => !holForm.university || d.university === holForm.university
-  );
 
   return (
     <div className="space-y-6">
@@ -271,21 +265,7 @@ export function LeavesAndHolidaysPage() {
         </CardHeader>
         <CardContent className="space-y-4">
           {isAdmin && (
-            <div className="grid gap-3 sm:grid-cols-6 items-end">
-              <div>
-                <Label>University</Label>
-                <select className="mt-1 h-10 w-full rounded-md border px-2 text-sm" value={holForm.university} onChange={(e) => setHolForm({ ...holForm, university: e.target.value, department: "" })}>
-                  <option value="">Select...</option>
-                  {(universities.data || []).map((u) => <option key={u.id} value={u.id}>{u.code}</option>)}
-                </select>
-              </div>
-              <div>
-                <Label>Department (Opt)</Label>
-                <select className="mt-1 h-10 w-full rounded-md border px-2 text-sm" value={holForm.department} onChange={(e) => setHolForm({ ...holForm, department: e.target.value })}>
-                  <option value="">University-wide</option>
-                  {filteredHolDepts.map((d) => <option key={d.id} value={d.id}>{d.code}</option>)}
-                </select>
-              </div>
+            <div className="grid gap-3 sm:grid-cols-4 items-end">
               <div><Label>Date</Label><Input type="date" value={holForm.date} onChange={(e) => setHolForm({ ...holForm, date: e.target.value })} /></div>
               <div>
                 <Label>Type</Label>
@@ -297,7 +277,7 @@ export function LeavesAndHolidaysPage() {
                 </select>
               </div>
               <div><Label>Title</Label><Input value={holForm.title} onChange={(e) => setHolForm({ ...holForm, title: e.target.value })} placeholder="e.g. Sudden Rain Holiday" /></div>
-              <Button disabled={!holForm.university || !holForm.date || !holForm.title.trim() || holMut.isPending} onClick={() => holMut.mutate()}>Save Holiday</Button>
+              <Button disabled={!defaultUnivId || !holForm.date || !holForm.title.trim() || holMut.isPending} onClick={() => holMut.mutate()}>Save Holiday</Button>
             </div>
           )}
           <div className="overflow-x-auto">

@@ -130,14 +130,16 @@ export function DashboardLayout() {
   const SidebarContent = (
     <div className="flex flex-1 flex-col justify-between gap-4 p-4">
       <div className="space-y-4">
-        <div className="flex items-center justify-between gap-2.5 px-2">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary text-primary-foreground">
-              <ShieldCheck className="h-5 w-5" />
-            </div>
-            <div>
-              <p className="text-sm font-bold leading-tight">UniPulse ERP</p>
-              <p className="text-xs text-muted-foreground">Attendance & CIA</p>
+        <div className="flex items-center justify-between gap-2.5 px-1">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <img
+              src="/periyar-logo.jpg"
+              alt="Periyar University Logo"
+              className="h-10 w-10 shrink-0 rounded-full bg-white object-contain p-0.5 ring-1 ring-border"
+            />
+            <div className="min-w-0">
+              <p className="truncate text-sm font-bold leading-tight text-foreground">Periyar University</p>
+              <p className="truncate text-[11px] font-medium text-muted-foreground">Computer Science Dept</p>
             </div>
           </div>
           {mobileOpen && (
@@ -203,9 +205,9 @@ export function DashboardLayout() {
   );
 
   return (
-    <div className="flex min-h-screen bg-background">
-      {/* Desktop Sidebar */}
-      <aside aria-label="Primary sidebar" className="hidden w-64 shrink-0 flex-col border-r bg-card md:flex">
+    <div className="flex h-screen overflow-hidden bg-background">
+      {/* Desktop Sidebar — stationary full-height navigation */}
+      <aside aria-label="Primary sidebar" className="hidden h-full w-64 shrink-0 flex-col overflow-y-auto border-r bg-card md:flex">
         {SidebarContent}
       </aside>
 
@@ -223,10 +225,10 @@ export function DashboardLayout() {
         </div>
       )}
 
-      {/* Main Content */}
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-14 items-center justify-between border-b bg-card px-4 md:px-6">
-          <div className="flex items-center gap-3">
+      {/* Main Content Shell — top bar stays pinned, only main body scrolls */}
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <header className="flex h-14 shrink-0 items-center justify-between border-b bg-card px-4 md:px-6">
+          <div className="flex items-center gap-3 min-w-0">
             <Button
               variant="ghost"
               size="icon"
@@ -236,8 +238,16 @@ export function DashboardLayout() {
             >
               <Menu className="h-5 w-5" />
             </Button>
-            <span className="hidden text-xs font-medium text-muted-foreground sm:inline">
-              Timezone: Asia/Kolkata
+            <div className="flex items-center gap-2 min-w-0 md:hidden">
+              <img
+                src="/periyar-logo.jpg"
+                alt="Periyar University"
+                className="h-7 w-7 shrink-0 rounded-full bg-white object-contain"
+              />
+              <span className="truncate text-xs font-bold">Periyar University • CS</span>
+            </div>
+            <span className="hidden truncate text-xs font-medium text-muted-foreground md:inline">
+              Periyar University • Department of Computer Science (Asia/Kolkata)
             </span>
           </div>
           <div className="relative flex items-center gap-2">
@@ -312,7 +322,7 @@ export function DashboardLayout() {
           </div>
         </header>
 
-        <main className="flex-1 p-4 md:p-6">
+        <main className="flex-1 overflow-y-auto p-4 md:p-6">
           <div className="mx-auto max-w-7xl">
             <Outlet />
           </div>

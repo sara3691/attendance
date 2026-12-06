@@ -82,3 +82,29 @@ export async function cancelAttendanceSession(sessionId: string, cancellation_re
   );
   return data;
 }
+
+export interface ScanQrResponse {
+  sessionId: string;
+  already_marked: boolean;
+  scanned_student: {
+    student_enrollment: string;
+    registration_number: string;
+    full_name: string;
+    roll_number: string;
+    status: AttendanceStatusType;
+  };
+  present_count: number;
+  total_count: number;
+  session: AttendanceSession;
+}
+
+export async function scanStudentQrAttendance(
+  sessionId: string,
+  payload: { qr_code: string; status?: "PRESENT" | "OD" }
+) {
+  const { data } = await apiClient.post<ScanQrResponse>(
+    `/attendance/sessions/${sessionId}/scan-qr/`,
+    payload
+  );
+  return data;
+}

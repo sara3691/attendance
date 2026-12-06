@@ -84,7 +84,7 @@ const sessionInclude = {
     include: {
       class_section: {
         include: {
-          course: { select: { code: true } },
+          course: { select: { id: true, code: true, name: true } },
           semester: { select: { name: true } },
         },
       },
@@ -103,6 +103,9 @@ export function serializeTimetableSession(s: SessionWithIncludes) {
     timetable_version: s.timetable_version_id,
     class_section_id: cls.id,
     class_section_label: `${cls.course.code} ${cls.name} (${cls.semester.name})`,
+    course_id: cls.course.id,
+    course_code: cls.course.code,
+    course_name: cls.course.name,
     day_of_week: s.day_of_week,
     period_number: s.period_number,
     start_time: s.start_time,
@@ -847,6 +850,245 @@ export async function timetableRoutes(app: FastifyInstance) {
       return reply.status(204).send();
     }
   );
+
+  app.get("/todays-effective-sessions/", { preHandler: [requireTeachingStaffOrAbove] }, async (request) => {
+    const q = request.query as {
+      date?: string;
+      class_section?: string;
+      course?: string;
+      subject?: string;
+    };
+    const targetDate = q.date && isValidCalendarDate(q.date) ? q.date : getUniversityToday();
+    const calWeekday = getCalendarWeekday(targetDate);
+    const roles = getUserRoles(request.user!);
+    const isStaffOnly = roles.size === 1 && roles.has(RoleChoices.TEACHING_STAFF);
+    const univIds = getScopedUniversityIds(request.user!);
+    const deptIds = getScopedDepartmentIds(request.user!);
+
+    const staffProfile = await prisma.staffProfile.findFirst({
+      where: { user_id: request.user!.id, is_deleted: false, is_active: true },
+    });
+
+    if (isStaffOnly && !staffProfile) {
+      return { date: targetDate, weekday: calWeekday, sessions: [], blocked_classes: [] };
+    }
+
+    const activeStaffLeave = staffProfile
+      ? await prisma.leaveRequest.findFirst({
+          where: {
+            staff_id: staffProfile.id,
+            status: "APPROVED",
+            start_date: { lte: targetDate },
+            end_date: { gte: targetDate },
+          },
+          select: { id: true },
+        })
+      : null;
+
+    if (isStaffOnly && activeStaffLeave) {
+      return {
+        date: targetDate,
+        weekday: calWeekday,
+        sessions: [],
+        blocked_classes: [
+          {
+            class_section_id: "",
+            class_section_label: "Leave Active",
+            reason: `Approved leave active on ${targetDate}`,
+          },
+        ],
+      };
+    }
+
+    const classWhere: Prisma.ClassSectionWhereInput = {
+      is_deleted: false,
+      is_active: true,
+      ...(q.class_section ? { id: q.class_section } : {}),
+      course: {
+        is_deleted: false,
+        ...(q.course ? { id: q.course } : {}),
+        ...(deptIds !== null ? { department_id: { in: Array.from(deptIds) } } : {}),
+        ...(univIds !== null ? { department: { university_id: { in: Array.from(univIds) } } } : {}),
+      },
+    };
+
+    const publishedVersions = await prisma.timetableVersion.findMany({
+      where: {
+        status: { in: ["PUBLISHED", "ARCHIVED"] },
+        AND: [
+          { OR: [{ effective_from: null }, { effective_from: { lte: targetDate } }] },
+          { OR: [{ effective_to: null }, { effective_to: { gt: targetDate } }] },
+        ],
+        class_section: classWhere,
+      },
+      include: {
+        class_section: {
+          include: {
+            semester: true,
+            course: { include: { department: true } },
+          },
+        },
+        sessions: {
+          where: {
+            is_break: false,
+            ...(q.subject ? { subject_id: q.subject } : {}),
+          },
+          include: sessionInclude,
+          orderBy: { period_number: "asc" },
+        },
+      },
+      orderBy: [{ status: "desc" }, { version_number: "desc" }],
+    });
+
+    const classResolutionCache = new Map<
+      string,
+      {
+        resolution: Awaited<ReturnType<typeof resolveEffectiveDaySchedule>>;
+        holidays: Awaited<ReturnType<typeof prisma.holiday.findMany>>;
+      }
+    >();
+
+    const effectiveItems: Array<{
+      session: SessionWithIncludes;
+      isSubstitute: boolean;
+      effectiveSource: string;
+    }> = [];
+    const blockedClasses: Array<{ class_section_id: string; class_section_label: string; reason: string }> = [];
+    const seenClassBlock = new Set<string>();
+
+    for (const tv of publishedVersions) {
+      const cls = tv.class_section;
+      if (targetDate < cls.semester.start_date || targetDate > cls.semester.end_date) continue;
+
+      let resolved = classResolutionCache.get(cls.id);
+      if (!resolved) {
+        const [resolution, holidays] = await Promise.all([
+          resolveEffectiveDaySchedule({
+            targetDate,
+            classSectionId: cls.id,
+            universityId: cls.course.department.university_id,
+            departmentId: cls.course.department_id,
+          }),
+          prisma.holiday.findMany({
+            where: {
+              is_deleted: false,
+              university_id: cls.course.department.university_id,
+              date: targetDate,
+              OR: [
+                { class_section_id: cls.id },
+                { class_section_id: null, department_id: cls.course.department_id },
+                { class_section_id: null, department_id: null },
+              ],
+            },
+          }),
+        ]);
+        resolved = { resolution, holidays };
+        classResolutionCache.set(cls.id, resolved);
+      }
+
+      const { resolution, holidays } = resolved;
+      if (!resolution.allowed) {
+        if (!seenClassBlock.has(cls.id)) {
+          seenClassBlock.add(cls.id);
+          blockedClasses.push({
+            class_section_id: cls.id,
+            class_section_label: `${cls.course.code} ${cls.name}`,
+            reason: resolution.reason || "No classes scheduled",
+          });
+        }
+        continue;
+      }
+
+      if (resolution.customVersionId) {
+        if (tv.id !== resolution.customVersionId) continue;
+      } else if (tv.is_saturday_custom) {
+        continue;
+      }
+
+      for (const s of tv.sessions) {
+        if (!resolution.customVersionId && s.day_of_week !== resolution.effectiveWeekday) continue;
+        if (isStaffOnly && s.staff_id !== staffProfile?.id) continue;
+
+        const blockingHoliday = holidays.find((h) => {
+          if (h.holiday_type === "SPECIAL_WORKING_DAY") return false;
+          if (h.holiday_type === "FULL_DAY") return true;
+          if (h.holiday_type === "HALF_DAY_MORNING" && s.start_time < "12:30:00") return true;
+          if (h.holiday_type === "HALF_DAY_AFTERNOON" && s.start_time >= "12:30:00") return true;
+          return false;
+        });
+        if (blockingHoliday) continue;
+
+        effectiveItems.push({
+          session: s,
+          isSubstitute: false,
+          effectiveSource: resolution.overrideMode || "REGULAR",
+        });
+      }
+    }
+
+    // Include approved substitute duties for this staff member on targetDate
+    if (staffProfile) {
+      const subApprovals = await prisma.substituteApproval.findMany({
+        where: {
+          approved_substitute_id: staffProfile.id,
+          valid_date: targetDate,
+        },
+        include: { timetable_session: { include: sessionInclude } },
+      });
+      for (const sub of subApprovals) {
+        const s = sub.timetable_session;
+        if (q.class_section && s.timetable_version.class_section_id !== q.class_section) continue;
+        if (q.course && s.timetable_version.class_section.course.id !== q.course) continue;
+        if (q.subject && s.subject_id !== q.subject) continue;
+        if (!effectiveItems.some((item) => item.session.id === s.id)) {
+          effectiveItems.push({
+            session: s,
+            isSubstitute: true,
+            effectiveSource: "SUBSTITUTE",
+          });
+        }
+      }
+    }
+
+    effectiveItems.sort((a, b) => a.session.period_number - b.session.period_number);
+
+    // Match opened attendance sessions by (class_section_id, academic_date, period_number)
+    // so historical sessions marked before an intra-day timetable change remain cleanly linked.
+    const classIds = Array.from(
+      new Set(effectiveItems.map((i) => i.session.timetable_version.class_section_id))
+    );
+    const openedRows = classIds.length
+      ? await prisma.attendanceSession.findMany({
+          where: {
+            class_section_id: { in: classIds },
+            academic_date: targetDate,
+            status: { not: "CANCELLED" },
+          },
+          select: { id: true, class_section_id: true, period_number: true, status: true },
+        })
+      : [];
+    const openedMap = new Map(
+      openedRows.map((o) => [`${o.class_section_id}:${o.period_number}`, o])
+    );
+
+    return {
+      date: targetDate,
+      weekday: calWeekday,
+      sessions: effectiveItems.map((item) => {
+        const att = openedMap.get(
+          `${item.session.timetable_version.class_section_id}:${item.session.period_number}`
+        );
+        return {
+          ...serializeTimetableSession(item.session),
+          attendance_status: att?.status ?? "NOT_OPENED",
+          attendance_session_id: att?.id ?? null,
+          is_substitute: item.isSubstitute,
+          effective_source: item.effectiveSource,
+        };
+      }),
+      blocked_classes: blockedClasses,
+    };
+  });
 
   // ---- My Personal Schedule ----
   app.get("/my-schedule/", { preHandler: [requireTeachingStaffOrAbove] }, async (request) => {

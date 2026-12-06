@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { listAcademicYears, listClassSections, listDepartments, listSemesters } from "@/features/academics/academicsApi";
+import { listAcademicYears, listClassSections, listSemesters } from "@/features/academics/academicsApi";
 import { useAuth } from "@/features/auth/AuthContext";
 import { exportReportFile, generateReport } from "@/features/reports/reportsApi";
 import { listStaff } from "@/features/staff/staffApi";
@@ -38,7 +38,6 @@ export function ReportsPage() {
   const [filters, setFilters] = useState({
     academic_year: "",
     semester: "",
-    department: "",
     class_section: "",
     subject: "",
     staff: "",
@@ -49,7 +48,6 @@ export function ReportsPage() {
 
   const years = useQuery({ queryKey: ["academic-years"], queryFn: listAcademicYears, enabled: isAdmin });
   const semesters = useQuery({ queryKey: ["semesters"], queryFn: listSemesters, enabled: isAdmin });
-  const departments = useQuery({ queryKey: ["departments"], queryFn: listDepartments, enabled: isAdmin });
   const classes = useQuery({ queryKey: ["classes"], queryFn: listClassSections, enabled: isAdmin });
   const staff = useQuery({ queryKey: ["staff"], queryFn: () => listStaff(), enabled: isAdmin });
   const subjects = useQuery({ queryKey: ["subjects"], queryFn: listSubjects });
@@ -120,13 +118,6 @@ export function ReportsPage() {
           </div>
           {isAdmin && (
             <>
-              <div>
-                <Label>Department</Label>
-                <select className="mt-1 h-10 w-full rounded-md border px-2 text-sm" value={filters.department} onChange={(e) => setFilters({ ...filters, department: e.target.value })}>
-                  <option value="">All Scoped Departments</option>
-                  {(departments.data || []).map((d) => <option key={d.id} value={d.id}>{d.code} - {d.name}</option>)}
-                </select>
-              </div>
               <div>
                 <Label>Academic Year</Label>
                 <select className="mt-1 h-10 w-full rounded-md border px-2 text-sm" value={filters.academic_year} onChange={(e) => setFilters({ ...filters, academic_year: e.target.value })}>

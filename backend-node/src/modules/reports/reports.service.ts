@@ -121,6 +121,7 @@ export async function getDashboardSummary(user: AuthenticatedUser) {
 
     const activeSessions: Array<{
       id: string;
+      classSectionId: string;
       period_number: number;
       start_time: string;
       end_time: string;
@@ -163,6 +164,7 @@ export async function getDashboardSummary(user: AuthenticatedUser) {
         if (selectBlockingHoliday(dayHolidays, s.start_time)) continue;
         activeSessions.push({
           id: s.id,
+          classSectionId: cls.id,
           period_number: s.period_number,
           start_time: s.start_time,
           end_time: s.end_time,
@@ -174,18 +176,18 @@ export async function getDashboardSummary(user: AuthenticatedUser) {
 
     activeSessions.sort((a, b) => a.period_number - b.period_number);
 
-    const ttIds = activeSessions.map((t) => t.id);
-    const opened = ttIds.length
+    const activeClassIds = Array.from(new Set(activeSessions.map((t) => t.classSectionId)));
+    const opened = activeClassIds.length
       ? await prisma.attendanceSession.findMany({
           where: {
             academic_date: today,
-            timetable_session_id: { in: ttIds },
+            class_section_id: { in: activeClassIds },
             status: { not: "CANCELLED" },
           },
-          select: { timetable_session_id: true, status: true },
+          select: { class_section_id: true, period_number: true, status: true },
         })
       : [];
-    const openedMap = new Map(opened.map((o) => [o.timetable_session_id, o.status]));
+    const openedMap = new Map(opened.map((o) => [`${o.class_section_id}:${o.period_number}`, o.status]));
 
     const todaysTimetable = activeSessions.map((t) => ({
       timetable_session_id: t.id,
@@ -195,7 +197,7 @@ export async function getDashboardSummary(user: AuthenticatedUser) {
       subject_code: t.subject?.code ?? "",
       subject_name: t.subject?.name ?? "",
       class_section: t.classSectionLabel,
-      attendance_status: openedMap.get(t.id) ?? "NOT_OPENED",
+      attendance_status: openedMap.get(`${t.classSectionId}:${t.period_number}`) ?? "NOT_OPENED",
     }));
 
     return {

@@ -8,9 +8,7 @@ import {
   createAcademicYear,
   createClassSection,
   createCourse,
-  createDepartment,
   createSemester,
-  createUniversity,
   listAcademicYears,
   listClassSections,
   listCourses,
@@ -20,11 +18,11 @@ import {
 } from "@/features/academics/academicsApi";
 import { extractApiErrorMessage } from "@/services/api";
 
-type TabKey = "universities" | "departments" | "courses" | "years" | "classes";
+type TabKey = "courses" | "years" | "classes";
 
 export function AcademicsPage() {
   const qc = useQueryClient();
-  const [tab, setTab] = useState<TabKey>("universities");
+  const [tab, setTab] = useState<TabKey>("courses");
   const [feedback, setFeedback] = useState<{ type: "ok" | "err"; msg: string } | null>(null);
 
   const universities = useQuery({ queryKey: ["universities"], queryFn: listUniversities });
@@ -34,11 +32,12 @@ export function AcademicsPage() {
   const semesters = useQuery({ queryKey: ["semesters"], queryFn: listSemesters });
   const classes = useQuery({ queryKey: ["classes"], queryFn: listClassSections });
 
+  const defaultUniversityId = universities.data?.[0]?.id || "";
+  const defaultDepartmentId = departments.data?.[0]?.id || "";
+
   // Form states
-  const [univForm, setUnivForm] = useState({ name: "", code: "", contact_email: "" });
-  const [deptForm, setDeptForm] = useState({ university: "", name: "", code: "" });
-  const [courseForm, setCourseForm] = useState({ department: "", name: "", code: "", duration_years: 3 });
-  const [ayForm, setAyForm] = useState({ university: "", name: "2026-2027", start_date: "", end_date: "", is_current: true });
+  const [courseForm, setCourseForm] = useState({ name: "", code: "", duration_years: 3 });
+  const [ayForm, setAyForm] = useState({ name: "2026-2027", start_date: "", end_date: "", is_current: true });
   const [semForm, setSemForm] = useState({ academic_year: "", name: "Semester 1", number: 1, start_date: "", end_date: "", is_current: true });
   const [classForm, setClassForm] = useState({ course: "", semester: "", name: "A", room_code: "" });
 
@@ -49,35 +48,17 @@ export function AcademicsPage() {
   };
   const onError = (err: unknown) => setFeedback({ type: "err", msg: extractApiErrorMessage(err) });
 
-  const univMut = useMutation({
-    mutationFn: createUniversity,
-    onSuccess: () => {
-      setUnivForm({ name: "", code: "", contact_email: "" });
-      onSuccess("universities", "University created.");
-    },
-    onError,
-  });
-
-  const deptMut = useMutation({
-    mutationFn: createDepartment,
-    onSuccess: () => {
-      setDeptForm((f) => ({ ...f, name: "", code: "" }));
-      onSuccess("departments", "Department created.");
-    },
-    onError,
-  });
-
   const courseMut = useMutation({
-    mutationFn: createCourse,
+    mutationFn: () => createCourse({ ...courseForm, department: defaultDepartmentId }),
     onSuccess: () => {
-      setCourseForm((f) => ({ ...f, name: "", code: "" }));
+      setCourseForm({ name: "", code: "", duration_years: 3 });
       onSuccess("courses", "Course created.");
     },
     onError,
   });
 
   const ayMut = useMutation({
-    mutationFn: createAcademicYear,
+    mutationFn: () => createAcademicYear({ ...ayForm, university: defaultUniversityId }),
     onSuccess: () => {
       setAyForm((f) => ({ ...f, name: "", start_date: "", end_date: "" }));
       onSuccess("academic-years", "Academic Year created.");
@@ -104,8 +85,6 @@ export function AcademicsPage() {
   });
 
   const tabs: { key: TabKey; label: string }[] = [
-    { key: "universities", label: "Universities" },
-    { key: "departments", label: "Departments" },
     { key: "courses", label: "Courses" },
     { key: "years", label: "Years & Semesters" },
     { key: "classes", label: "Classes / Sections" },
@@ -114,9 +93,9 @@ export function AcademicsPage() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-bold tracking-tight">Academic Hierarchy Setup</h1>
+        <h1 className="text-2xl font-bold tracking-tight">Academic Setup</h1>
         <p className="text-sm text-muted-foreground">
-          Configure Universities, Departments, Courses, Academic Years, Semesters, and Class Sections.
+          Periyar University — Computer Science Department Courses, Academic Years, Semesters, and Class Sections.
         </p>
       </div>
 
@@ -146,96 +125,25 @@ export function AcademicsPage() {
         ))}
       </div>
 
-      {tab === "universities" && (
-        <div className="grid gap-6 lg:grid-cols-3">
-          <Card>
-            <CardHeader><CardTitle className="text-base">Add University</CardTitle></CardHeader>
-            <CardContent className="space-y-3">
-              <div><Label>Name</Label><Input value={univForm.name} onChange={(e) => setUnivForm({ ...univForm, name: e.target.value })} /></div>
-              <div><Label>Code</Label><Input value={univForm.code} onChange={(e) => setUnivForm({ ...univForm, code: e.target.value })} placeholder="GTU" /></div>
-              <div><Label>Contact Email</Label><Input value={univForm.contact_email} onChange={(e) => setUnivForm({ ...univForm, contact_email: e.target.value })} /></div>
-              <Button disabled={univMut.isPending} onClick={() => univMut.mutate({ ...univForm, timezone: "Asia/Kolkata" })}>
-                Create University
-              </Button>
-            </CardContent>
-          </Card>
-          <Card className="lg:col-span-2">
-            <CardHeader><CardTitle className="text-base">Universities</CardTitle></CardHeader>
-            <CardContent>
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead><tr className="border-b text-left text-muted-foreground"><th className="py-2">Code</th><th>Name</th><th>Timezone</th></tr></thead>
-                  <tbody>
-                    {(universities.data || []).map((u) => (
-                      <tr key={u.id} className="border-b"><td className="py-2 font-medium">{u.code}</td><td>{u.name}</td><td>{u.timezone}</td></tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </CardContent>
-          </Card>
-        </div>
-      )}
-
-      {tab === "departments" && (
-        <div className="grid gap-6 lg:grid-cols-3">
-          <Card>
-            <CardHeader><CardTitle className="text-base">Add Department</CardTitle></CardHeader>
-            <CardContent className="space-y-3">
-              <div>
-                <Label>University</Label>
-                <select className="mt-1 h-10 w-full rounded-md border px-3 text-sm" value={deptForm.university} onChange={(e) => setDeptForm({ ...deptForm, university: e.target.value })}>
-                  <option value="">Select university...</option>
-                  {(universities.data || []).map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
-                </select>
-              </div>
-              <div><Label>Department Name</Label><Input value={deptForm.name} onChange={(e) => setDeptForm({ ...deptForm, name: e.target.value })} /></div>
-              <div><Label>Code</Label><Input value={deptForm.code} onChange={(e) => setDeptForm({ ...deptForm, code: e.target.value })} placeholder="CSE" /></div>
-              <Button disabled={deptMut.isPending} onClick={() => deptMut.mutate(deptForm)}>Create Department</Button>
-            </CardContent>
-          </Card>
-          <Card className="lg:col-span-2">
-            <CardHeader><CardTitle className="text-base">Departments</CardTitle></CardHeader>
-            <CardContent>
-              <table className="w-full text-sm">
-                <thead><tr className="border-b text-left text-muted-foreground"><th className="py-2">Code</th><th>Name</th><th>University</th></tr></thead>
-                <tbody>
-                  {(departments.data || []).map((d) => (
-                    <tr key={d.id} className="border-b"><td className="py-2 font-medium">{d.code}</td><td>{d.name}</td><td>{d.university_name}</td></tr>
-                  ))}
-                </tbody>
-              </table>
-            </CardContent>
-          </Card>
-        </div>
-      )}
-
       {tab === "courses" && (
         <div className="grid gap-6 lg:grid-cols-3">
           <Card>
-            <CardHeader><CardTitle className="text-base">Add Course / Programme</CardTitle></CardHeader>
+            <CardHeader><CardTitle className="text-base">Add CS Programme / Course</CardTitle></CardHeader>
             <CardContent className="space-y-3">
-              <div>
-                <Label>Department</Label>
-                <select className="mt-1 h-10 w-full rounded-md border px-3 text-sm" value={courseForm.department} onChange={(e) => setCourseForm({ ...courseForm, department: e.target.value })}>
-                  <option value="">Select department...</option>
-                  {(departments.data || []).map((d) => <option key={d.id} value={d.id}>{d.code} - {d.name}</option>)}
-                </select>
-              </div>
-              <div><Label>Course Name</Label><Input value={courseForm.name} onChange={(e) => setCourseForm({ ...courseForm, name: e.target.value })} /></div>
-              <div><Label>Code</Label><Input value={courseForm.code} onChange={(e) => setCourseForm({ ...courseForm, code: e.target.value })} /></div>
+              <div><Label>Course Name</Label><Input value={courseForm.name} onChange={(e) => setCourseForm({ ...courseForm, name: e.target.value })} placeholder="e.g. B.Sc. Computer Science" /></div>
+              <div><Label>Code</Label><Input value={courseForm.code} onChange={(e) => setCourseForm({ ...courseForm, code: e.target.value })} placeholder="BSCCS" /></div>
               <div><Label>Duration (Years)</Label><Input type="number" min={1} value={courseForm.duration_years} onChange={(e) => setCourseForm({ ...courseForm, duration_years: Number(e.target.value) })} /></div>
-              <Button disabled={courseMut.isPending} onClick={() => courseMut.mutate(courseForm)}>Create Course</Button>
+              <Button disabled={!defaultDepartmentId || !courseForm.name.trim() || !courseForm.code.trim() || courseMut.isPending} onClick={() => courseMut.mutate()}>Create Course</Button>
             </CardContent>
           </Card>
           <Card className="lg:col-span-2">
             <CardHeader><CardTitle className="text-base">Courses</CardTitle></CardHeader>
             <CardContent>
               <table className="w-full text-sm">
-                <thead><tr className="border-b text-left text-muted-foreground"><th className="py-2">Code</th><th>Name</th><th>Department</th></tr></thead>
+                <thead><tr className="border-b text-left text-muted-foreground"><th className="py-2">Code</th><th>Name</th><th>Duration</th></tr></thead>
                 <tbody>
                   {(courses.data || []).map((c) => (
-                    <tr key={c.id} className="border-b"><td className="py-2 font-medium">{c.code}</td><td>{c.name}</td><td>{c.department_name}</td></tr>
+                    <tr key={c.id} className="border-b"><td className="py-2 font-medium">{c.code}</td><td>{c.name}</td><td>{c.duration_years} yrs</td></tr>
                   ))}
                 </tbody>
               </table>
@@ -249,19 +157,12 @@ export function AcademicsPage() {
           <Card>
             <CardHeader><CardTitle className="text-base">Academic Years</CardTitle></CardHeader>
             <CardContent className="space-y-3">
-              <div>
-                <Label>University</Label>
-                <select className="mt-1 h-10 w-full rounded-md border px-3 text-sm" value={ayForm.university} onChange={(e) => setAyForm({ ...ayForm, university: e.target.value })}>
-                  <option value="">Select university...</option>
-                  {(universities.data || []).map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
-                </select>
-              </div>
               <div><Label>Name</Label><Input value={ayForm.name} onChange={(e) => setAyForm({ ...ayForm, name: e.target.value })} /></div>
               <div className="grid grid-cols-2 gap-2">
                 <div><Label>Start Date</Label><Input type="date" value={ayForm.start_date} onChange={(e) => setAyForm({ ...ayForm, start_date: e.target.value })} /></div>
                 <div><Label>End Date</Label><Input type="date" value={ayForm.end_date} onChange={(e) => setAyForm({ ...ayForm, end_date: e.target.value })} /></div>
               </div>
-              <Button disabled={ayMut.isPending} onClick={() => ayMut.mutate(ayForm)}>Create Academic Year</Button>
+              <Button disabled={!defaultUniversityId || !ayForm.name.trim() || ayMut.isPending} onClick={() => ayMut.mutate()}>Create Academic Year</Button>
               <ul className="divide-y pt-2 text-sm">
                 {(years.data || []).map((y) => (
                   <li key={y.id} className="py-1.5 flex justify-between"><span>{y.name}</span><span className="text-muted-foreground">{y.start_date} to {y.end_date}</span></li>

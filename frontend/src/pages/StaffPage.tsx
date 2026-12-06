@@ -14,6 +14,7 @@ export function StaffPage() {
   const qc = useQueryClient();
   const [feedback, setFeedback] = useState<{ type: "ok" | "err"; msg: string } | null>(null);
   const departments = useQuery({ queryKey: ["departments"], queryFn: listDepartments });
+  const defaultDeptId = departments.data?.[0]?.id || "";
   const staffList = useQuery({ queryKey: ["staff"], queryFn: () => listStaff() });
 
   const [form, setForm] = useState({
@@ -21,7 +22,6 @@ export function StaffPage() {
     username: "",
     email: "",
     password: "",
-    department: "",
     employee_code: "",
     designation: "Assistant Professor",
     phone: "",
@@ -33,7 +33,7 @@ export function StaffPage() {
   const [resetReason, setResetReason] = useState("");
 
   const mut = useMutation({
-    mutationFn: createStaff,
+    mutationFn: () => createStaff({ ...form, department: defaultDeptId }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["staff"] });
       qc.invalidateQueries({ queryKey: ["dashboard-summary"] });
@@ -83,13 +83,6 @@ export function StaffPage() {
             <div><Label>Email</Label><Input type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} /></div>
             <div><Label>Initial Password (min 10 chars)</Label><Input type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} /></div>
             <div>
-              <Label>Department</Label>
-              <Select className="mt-1" value={form.department} onChange={(e) => setForm({ ...form, department: e.target.value })}>
-                <option value="">Select department...</option>
-                {(departments.data || []).map((d) => <option key={d.id} value={d.id}>{d.code} - {d.name}</option>)}
-              </Select>
-            </div>
-            <div>
               <Label>Role</Label>
               <Select className="mt-1" value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value as "TEACHING_STAFF" | "DEPARTMENT_ADMIN" })}>
                 <option value="TEACHING_STAFF">Teaching Staff</option>
@@ -97,7 +90,7 @@ export function StaffPage() {
               </Select>
             </div>
             <div><Label>Designation</Label><Input value={form.designation} onChange={(e) => setForm({ ...form, designation: e.target.value })} /></div>
-            <Button disabled={mut.isPending} onClick={() => mut.mutate(form)} className="w-full">
+            <Button disabled={!defaultDeptId || mut.isPending} onClick={() => mut.mutate()} className="w-full">
               {mut.isPending ? "Creating..." : "Create Staff Account"}
             </Button>
           </CardContent>
@@ -152,13 +145,12 @@ export function StaffPage() {
             )}
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
-                <thead><tr className="border-b text-left text-muted-foreground"><th className="py-2">Code</th><th>Name</th><th>Department</th><th>Designation</th><th>Email</th><th>Actions</th></tr></thead>
+                <thead><tr className="border-b text-left text-muted-foreground"><th className="py-2">Code</th><th>Name</th><th>Designation</th><th>Email</th><th>Actions</th></tr></thead>
                 <tbody>
                   {(staffList.data || []).map((s) => (
                     <tr key={s.id} className="border-b">
                       <td className="py-2 font-medium">{s.employee_code}</td>
                       <td>{s.full_name}</td>
-                      <td>{s.department_name}</td>
                       <td>{s.designation}</td>
                       <td>{s.email}</td>
                       <td>
@@ -177,7 +169,7 @@ export function StaffPage() {
                     </tr>
                   ))}
                   {!staffList.isLoading && (staffList.data || []).length === 0 && (
-                    <tr><td colSpan={6} className="py-6 text-center text-muted-foreground">No staff records found.</td></tr>
+                    <tr><td colSpan={5} className="py-6 text-center text-muted-foreground">No staff records found.</td></tr>
                   )}
                 </tbody>
               </table>

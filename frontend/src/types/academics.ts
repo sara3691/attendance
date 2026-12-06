@@ -104,6 +104,31 @@ export interface StudentEnrollment {
   enrolled_at: string;
 }
 
+export type CustomFieldType =
+  | "TEXT"
+  | "NUMBER"
+  | "DATE"
+  | "EMAIL"
+  | "PHONE"
+  | "TEXTAREA"
+  | "SELECT"
+  | "BOOLEAN";
+
+export interface StudentCustomField {
+  id: string;
+  university: string;
+  department: string;
+  field_key: string;
+  label: string;
+  field_type: CustomFieldType;
+  options: string[];
+  placeholder: string;
+  is_required: boolean;
+  sort_order: number;
+  is_active: boolean;
+  created_at: string;
+}
+
 export interface Student {
   id: string;
   university: string;
@@ -115,6 +140,9 @@ export interface Student {
   email: string;
   phone: string;
   guardian_name: string;
+  metadata?: Record<string, unknown>;
+  qr_token?: string;
+  qr_payload?: string;
   is_active: boolean;
   enrollments: StudentEnrollment[];
 }

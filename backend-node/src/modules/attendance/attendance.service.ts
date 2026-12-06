@@ -81,20 +81,27 @@ async function authorizeSessionMarker(opts: {
   }
 
   const directMatch = opts.scheduledStaffId === staffProfile.id;
-  const assignedMatch = Boolean(
-    await prisma.staffSubjectAssignment.findFirst({
-      where: {
-        staff_id: staffProfile.id,
-        class_section_id: opts.classSectionId,
-        subject_id: opts.subjectId,
-        is_active: true,
-        is_deleted: false,
-      },
-    })
-  );
 
-  if (directMatch || assignedMatch) {
+  if (directMatch) {
     return { staffProfile, subApproval: null };
+  }
+
+  // Only scheduled teacher or approved substitute can open/mark scheduled timetable periods
+  if (!opts.timetableSessionId) {
+    const assignedMatch = Boolean(
+      await prisma.staffSubjectAssignment.findFirst({
+        where: {
+          staff_id: staffProfile.id,
+          class_section_id: opts.classSectionId,
+          subject_id: opts.subjectId,
+          is_active: true,
+          is_deleted: false,
+        },
+      })
+    );
+    if (assignedMatch) {
+      return { staffProfile, subApproval: null };
+    }
   }
 
   if (opts.timetableSessionId) {
@@ -718,5 +725,135 @@ export async function cancelAttendanceSession(opts: {
       tx,
     });
     return locked.id;
+  });
+}
+
+export async function scanStudentQrAttendance(opts: {
+  sessionId: string;
+  qrCode: string;
+  status?: "PRESENT" | "OD";
+  user: AuthenticatedUser;
+}) {
+  const raw = opts.qrCode.trim();
+  if (!raw) {
+    throw new ValidationError({ qr_code: "QR code value cannot be empty." });
+  }
+  const token = raw.startsWith("PUCS:STU:") ? raw.slice("PUCS:STU:".length).trim() : raw;
+  const targetStatus = opts.status || "PRESENT";
+
+  return prisma.$transaction(async (tx) => {
+    const session = await tx.attendanceSession.findUnique({
+      where: { id: opts.sessionId },
+      include: {
+        class_section: { include: { course: { include: { department: true } } } },
+        records: true,
+      },
+    });
+    if (!session) throw new ValidationError("Attendance session not found.");
+    if (session.status !== "PENDING") {
+      throw new ValidationError(
+        `Cannot scan QR into session with status '${session.status}'. Session must be PENDING.`
+      );
+    }
+
+    const cls = session.class_section;
+    const holiday = await getApplicableHoliday({
+      universityId: cls.course.department.university_id,
+      departmentId: cls.course.department_id,
+      classSectionId: cls.id,
+      targetDate: session.academic_date,
+      sessionStartTime: session.start_time,
+    });
+    if (holiday) {
+      throw new ValidationError(
+        `Cannot mark attendance on ${session.academic_date}: declared holiday '${holiday.title}'.`
+      );
+    }
+
+    await assertNoFinalizedIaCycle(cls.id, session.subject_id, tx);
+
+    await authorizeSessionMarker({
+      user: opts.user,
+      timetableSessionId: session.timetable_session_id,
+      scheduledStaffId: session.scheduled_staff_id,
+      subjectId: session.subject_id,
+      classSectionId: cls.id,
+      departmentId: cls.course.department_id,
+      universityId: cls.course.department.university_id,
+      academicDate: session.academic_date,
+    });
+
+    const student = await tx.student.findFirst({
+      where: { qr_token: token, is_deleted: false },
+      include: {
+        enrollments: {
+          where: { is_deleted: false, status: "ACTIVE" },
+          include: { class_section: { include: { course: { select: { code: true } } } } },
+        },
+      },
+    });
+    if (!student) {
+      throw new ValidationError({
+        qr_code: "Invalid or unrecognized student QR code.",
+      });
+    }
+
+    const matchingEnrollment = student.enrollments.find((e) => e.class_section_id === cls.id);
+    if (!matchingEnrollment) {
+      const otherCls = student.enrollments[0]?.class_section;
+      const clsLabel = otherCls ? `${otherCls.course.code} ${otherCls.name}` : "another class";
+      throw new ValidationError({
+        qr_code: `QR belongs to ${student.full_name} (${student.registration_number}), who is enrolled in ${clsLabel} rather than ${cls.course.code} ${cls.name}.`,
+      });
+    }
+
+    const now = new Date();
+    const existingRec = session.records.find(
+      (r) => r.student_enrollment_id === matchingEnrollment.id
+    );
+    const alreadyMarked = Boolean(existingRec && existingRec.status === targetStatus);
+
+    if (existingRec) {
+      await tx.studentAttendance.update({
+        where: { id: existingRec.id },
+        data: {
+          status: targetStatus,
+          remarks: existingRec.remarks || "Marked via QR scan",
+          marked_by_id: opts.user.id,
+          marked_at: now,
+        },
+      });
+    } else {
+      await tx.studentAttendance.create({
+        data: {
+          attendance_session_id: session.id,
+          student_enrollment_id: matchingEnrollment.id,
+          status: targetStatus,
+          remarks: "Marked via QR scan",
+          marked_by_id: opts.user.id,
+          marked_at: now,
+        },
+      });
+    }
+
+    const updatedRecords = await tx.studentAttendance.findMany({
+      where: { attendance_session_id: session.id },
+      select: { status: true },
+    });
+    const presentCount = updatedRecords.filter((r) => r.status === "PRESENT" || r.status === "OD").length;
+
+    return {
+      sessionId: session.id,
+      already_marked: alreadyMarked,
+      scanned_student: {
+        student_enrollment: matchingEnrollment.id,
+        registration_number: student.registration_number,
+        full_name: student.full_name,
+        roll_number: matchingEnrollment.roll_number,
+        status: targetStatus,
+      },
+      present_count: presentCount,
+      total_count: updatedRecords.length,
+    };
   });
 }

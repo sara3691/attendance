@@ -90,18 +90,18 @@ export function DashboardPage() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-bold tracking-tight">University Administration Dashboard</h1>
+        <h1 className="text-2xl font-bold tracking-tight">Computer Science Department Dashboard</h1>
         <p className="text-sm text-muted-foreground">
           {dash.isLoading && !admin
-            ? "Loading live ERP metrics (Asia/Kolkata)..."
-            : `Live ERP overview — ${admin?.date ?? "Today"} (Asia/Kolkata)`}
+            ? "Periyar University — Loading live CS Dept metrics..."
+            : `Periyar University • Live overview — ${admin?.date ?? "Today"} (Asia/Kolkata)`}
         </p>
       </div>
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Card><CardHeader><CardTitle className="text-sm text-muted-foreground">Total Students</CardTitle></CardHeader><CardContent><p className="text-3xl font-bold">{admin?.total_students ?? 0}</p></CardContent></Card>
         <Card><CardHeader><CardTitle className="text-sm text-muted-foreground">Total Staff</CardTitle></CardHeader><CardContent><p className="text-3xl font-bold">{admin?.total_staff ?? 0}</p></CardContent></Card>
-        <Card><CardHeader><CardTitle className="text-sm text-muted-foreground">Departments / Classes</CardTitle></CardHeader><CardContent><p className="text-3xl font-bold">{admin?.total_departments ?? 0} / {admin?.active_classes ?? 0}</p></CardContent></Card>
+        <Card><CardHeader><CardTitle className="text-sm text-muted-foreground">Active Classes / Today&apos;s Sessions</CardTitle></CardHeader><CardContent><p className="text-3xl font-bold">{admin?.active_classes ?? 0} / {admin?.todays_scheduled_sessions ?? 0}</p></CardContent></Card>
         <Card><CardHeader><CardTitle className="text-sm text-muted-foreground">Pending Approvals (Leave / Sub / Enroll)</CardTitle></CardHeader><CardContent><p className="text-3xl font-bold text-amber-700">{admin?.pending_leave_requests ?? 0} / {admin?.pending_substitute_requests ?? 0} / {admin?.pending_enrollment_requests ?? 0}</p></CardContent></Card>
       </div>
 

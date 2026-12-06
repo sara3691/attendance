@@ -36,8 +36,8 @@ export function SubjectsPage() {
   const subjects = useQuery({ queryKey: ["subjects"], queryFn: listSubjects });
   const assignments = useQuery({ queryKey: ["staff-assignments"], queryFn: () => listStaffAssignments() });
 
+  const defaultDeptId = departments.data?.[0]?.id || "";
   const [subForm, setSubForm] = useState({
-    department: "",
     course: "",
     academic_year: "",
     semester: "",
@@ -55,7 +55,13 @@ export function SubjectsPage() {
   });
 
   const subMut = useMutation({
-    mutationFn: createSubject,
+    mutationFn: () => {
+      const courseObj = (courses.data || []).find((c) => c.id === subForm.course);
+      return createSubject({
+        ...subForm,
+        department: courseObj?.department || defaultDeptId,
+      });
+    },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["subjects"] });
       setFeedback({ type: "ok", msg: "Subject created." });
@@ -75,9 +81,6 @@ export function SubjectsPage() {
   });
 
   const selectedClassObj = (classes.data || []).find((c) => c.id === assignForm.class_section);
-  const filteredCourses = (courses.data || []).filter(
-    (c) => !subForm.department || c.department === subForm.department
-  );
   const filteredSemesters = (semesters.data || []).filter(
     (s) => !subForm.academic_year || s.academic_year === subForm.academic_year
   );
@@ -110,17 +113,10 @@ export function SubjectsPage() {
             <CardHeader><CardTitle className="text-base">Create Subject</CardTitle></CardHeader>
             <CardContent className="grid gap-3 sm:grid-cols-2">
               <div>
-                <Label>Department</Label>
-                <select className="mt-1 h-10 w-full rounded-md border px-3 text-sm" value={subForm.department} onChange={(e) => setSubForm({ ...subForm, department: e.target.value, course: "" })}>
-                  <option value="">Select department...</option>
-                  {(departments.data || []).map((d) => <option key={d.id} value={d.id}>{d.code} - {d.name}</option>)}
-                </select>
-              </div>
-              <div>
                 <Label>Course</Label>
                 <select className="mt-1 h-10 w-full rounded-md border px-3 text-sm" value={subForm.course} onChange={(e) => setSubForm({ ...subForm, course: e.target.value })}>
                   <option value="">Select course...</option>
-                  {filteredCourses.map((c) => <option key={c.id} value={c.id}>{c.code} - {c.name}</option>)}
+                  {(courses.data || []).map((c) => <option key={c.id} value={c.id}>{c.code} - {c.name}</option>)}
                 </select>
               </div>
               <div>
@@ -149,7 +145,7 @@ export function SubjectsPage() {
               </div>
               <div><Label>Max Internal Marks</Label><Input value={subForm.max_internal_marks} onChange={(e) => setSubForm({ ...subForm, max_internal_marks: e.target.value })} /></div>
               <div className="sm:col-span-2">
-                <Button disabled={subMut.isPending} onClick={() => subMut.mutate(subForm)}>Create Subject</Button>
+                <Button disabled={!defaultDeptId || !subForm.course || !subForm.semester || subMut.isPending} onClick={() => subMut.mutate()}>Create Subject</Button>
               </div>
             </CardContent>
           </Card>

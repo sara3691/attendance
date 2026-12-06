@@ -17,6 +17,7 @@ import {
   correctAttendanceRecords,
   openAttendanceSession,
   openExtraAttendanceSession,
+  scanStudentQrAttendance,
   submitAttendanceSession,
 } from "./attendance.service.js";
 
@@ -54,6 +55,11 @@ const correctSchema = z.object({
 
 const cancelSchema = z.object({
   cancellation_reason: z.string().trim().min(3),
+});
+
+const scanQrSchema = z.object({
+  qr_code: z.string().trim().min(1),
+  status: z.enum(["PRESENT", "OD"]).optional().default("PRESENT"),
 });
 
 const attendanceInclude = {
@@ -248,6 +254,33 @@ export async function attendanceRoutes(app: FastifyInstance) {
         include: attendanceInclude,
       });
       return serializeAttendanceSession(full);
+    }
+  );
+
+  app.post(
+    "/sessions/:pk/scan-qr/",
+    { preHandler: [requireTeachingStaffOrAbove] },
+    async (request) => {
+      const { pk } = request.params as { pk: string };
+      const where = buildAttendanceScopeWhere(request.user!);
+      const existing = await prisma.attendanceSession.findFirst({ where: { ...where, id: pk } });
+      if (!existing) throw new NotFoundError("Attendance session not found.");
+
+      const body = scanQrSchema.parse(request.body);
+      const scanRes = await scanStudentQrAttendance({
+        sessionId: existing.id,
+        qrCode: body.qr_code,
+        status: body.status,
+        user: request.user!,
+      });
+      const full = await prisma.attendanceSession.findUniqueOrThrow({
+        where: { id: scanRes.sessionId },
+        include: attendanceInclude,
+      });
+      return {
+        ...scanRes,
+        session: serializeAttendanceSession(full),
+      };
     }
   );
 

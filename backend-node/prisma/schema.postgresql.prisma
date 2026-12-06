@@ -112,6 +112,7 @@ model University {
   academic_rules      AcademicRule[]
   import_jobs         ExcelImportJob[]
   enrollment_requests StudentEnrollmentRequest[]
+  student_fields      StudentFieldDefinition[]
 
   @@index([is_deleted])
   @@map("university_university")
@@ -138,6 +139,7 @@ model Department {
   holidays            Holiday[]
   import_jobs         ExcelImportJob[]
   enrollment_requests StudentEnrollmentRequest[]
+  student_fields      StudentFieldDefinition[]
 
   @@index([university_id])
   @@index([is_deleted])
@@ -301,6 +303,7 @@ model Student {
   phone               String    @default("")
   guardian_name       String    @default("")
   metadata            Json
+  qr_token            String    @unique @default(uuid())
   is_active           Boolean   @default(true)
   user_id             String?   @unique
   is_deleted          Boolean   @default(false)
@@ -319,6 +322,30 @@ model Student {
   @@index([registration_number])
   @@index([is_deleted])
   @@map("students_student")
+}
+
+model StudentFieldDefinition {
+  id            String   @id @default(uuid())
+  university_id String
+  department_id String
+  field_key     String
+  label         String
+  field_type    String   @default("TEXT")
+  options       Json     @default("[]")
+  placeholder   String   @default("")
+  is_required   Boolean  @default(false)
+  sort_order    Int      @default(0)
+  is_active     Boolean  @default(true)
+  created_by_id String?
+  created_at    DateTime @default(now())
+  updated_at    DateTime @updatedAt
+
+  university University @relation(fields: [university_id], references: [id], onDelete: Cascade)
+  department Department @relation(fields: [department_id], references: [id], onDelete: Cascade)
+
+  @@unique([department_id, field_key])
+  @@index([university_id, department_id, is_active])
+  @@map("students_field_definition")
 }
 
 model StudentEnrollment {

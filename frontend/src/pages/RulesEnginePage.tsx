@@ -30,6 +30,7 @@ export function RulesEnginePage() {
   const [feedback, setFeedback] = useState<{ type: "ok" | "err"; msg: string } | null>(null);
 
   const universities = useQuery({ queryKey: ["universities"], queryFn: listUniversities });
+  const defaultUnivId = universities.data?.[0]?.id || "";
   const years = useQuery({ queryKey: ["academic-years"], queryFn: listAcademicYears });
   const semesters = useQuery({ queryKey: ["semesters"], queryFn: listSemesters });
   const courses = useQuery({ queryKey: ["courses"], queryFn: listCourses });
@@ -48,7 +49,6 @@ export function RulesEnginePage() {
   });
 
   const [ruleForm, setRuleForm] = useState({
-    university: "",
     name: "",
     rule_type: "COMBINED" as "ATTENDANCE" | "INTERNAL_ASSESSMENT" | "COMBINED",
   });
@@ -77,7 +77,7 @@ export function RulesEnginePage() {
   });
 
   const ruleMut = useMutation({
-    mutationFn: createAcademicRule,
+    mutationFn: () => createAcademicRule({ ...ruleForm, university: defaultUnivId }),
     onSuccess: (created) => {
       qc.invalidateQueries({ queryKey: ["academic-rules"] });
       setVerForm((v) => ({ ...v, ruleId: created.id }));
@@ -182,14 +182,7 @@ export function RulesEnginePage() {
         <Card>
           <CardHeader><CardTitle className="text-base">1. Create Rule</CardTitle></CardHeader>
           <CardContent className="space-y-3">
-            <div>
-              <Label>University</Label>
-              <select className="mt-1 h-10 w-full rounded-md border px-3 text-sm" value={ruleForm.university} onChange={(e) => setRuleForm({ ...ruleForm, university: e.target.value })}>
-                <option value="">Select university...</option>
-                {(universities.data || []).map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
-              </select>
-            </div>
-            <div><Label>Rule Name</Label><Input value={ruleForm.name} onChange={(e) => setRuleForm({ ...ruleForm, name: e.target.value })} placeholder="UG 2026 Policy" /></div>
+            <div><Label>Rule Name</Label><Input value={ruleForm.name} onChange={(e) => setRuleForm({ ...ruleForm, name: e.target.value })} placeholder="PU CS R2026 Policy" /></div>
             <div>
               <Label>Rule Type</Label>
               <select className="mt-1 h-10 w-full rounded-md border px-3 text-sm" value={ruleForm.rule_type} onChange={(e) => setRuleForm({ ...ruleForm, rule_type: e.target.value as "COMBINED" })}>
@@ -198,7 +191,7 @@ export function RulesEnginePage() {
                 <option value="ATTENDANCE">Attendance Only</option>
               </select>
             </div>
-            <Button disabled={!ruleForm.university || !ruleForm.name.trim() || ruleMut.isPending} onClick={() => ruleMut.mutate(ruleForm)}>Create Rule</Button>
+            <Button disabled={!defaultUnivId || !ruleForm.name.trim() || ruleMut.isPending} onClick={() => ruleMut.mutate()}>Create Rule</Button>
           </CardContent>
         </Card>
 

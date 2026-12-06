@@ -44,6 +44,9 @@ export interface TimetableSession {
   timetable_version: string;
   class_section_id: string;
   class_section_label: string;
+  course_id?: string;
+  course_code?: string;
+  course_name?: string;
   day_of_week: number;
   period_number: number;
   start_time: string;

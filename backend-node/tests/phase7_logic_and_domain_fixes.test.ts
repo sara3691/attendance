@@ -618,4 +618,220 @@ describe("Phase 7 Domain & Security Verification: Model Exam, Saturday Override,
     expect(blockedOnLeave.statusCode).toBe(403);
     expect(getUniversityToday().length).toBe(10);
   });
+
+  it("supports custom dynamic student fields, student QR tokens, Course/Subject/Hour QR attendance scanning, and timetable change immutability", async () => {
+    const f = await seedDomainFixture();
+
+    // 1. Admin defines dynamic custom student fields (Blood Group + Hosteller)
+    const fBlood = await app.inject({
+      method: "POST",
+      url: "/api/v1/students/custom-fields/",
+      payload: {
+        label: "Blood Group",
+        field_type: "SELECT",
+        options: ["O+", "A+", "B+"],
+        is_required: true,
+      },
+      headers: authHeaderForUser(f.deptAdmin.id),
+    });
+    expect(fBlood.statusCode).toBe(201);
+    expect(fBlood.json().field_key).toBe("blood_group");
+
+    // Required custom field validation when enrolling a student (without passing explicit department)
+    const missingMetaRes = await app.inject({
+      method: "POST",
+      url: "/api/v1/students/",
+      payload: {
+        class_section: f.cls.id,
+        registration_number: "PU26CS02",
+        full_name: "Divya S",
+        roll_number: "02",
+      },
+      headers: authHeaderForUser(f.deptAdmin.id),
+    });
+    expect(missingMetaRes.statusCode).toBe(400);
+
+    const okStuRes = await app.inject({
+      method: "POST",
+      url: "/api/v1/students/",
+      payload: {
+        class_section: f.cls.id,
+        registration_number: "PU26CS02",
+        full_name: "Divya S",
+        roll_number: "02",
+        metadata: { blood_group: "O+" },
+      },
+      headers: authHeaderForUser(f.deptAdmin.id),
+    });
+    expect(okStuRes.statusCode).toBe(201);
+    expect(okStuRes.json().metadata.blood_group).toBe("O+");
+    expect(okStuRes.json().qr_token).toBeTruthy();
+    expect(okStuRes.json().qr_payload).toBe(`PUCS:STU:${okStuRes.json().qr_token}`);
+
+    // 2. Assign staff2 a different subject & different period (even if staff1 also assigned in same class),
+    // verify staff1 only sees staff1's scheduled hours on 2026-08-03 and cannot mark staff2's hour
+    const subj2 = await prisma.subject.create({
+      data: {
+        department_id: f.dept.id,
+        course_id: f.course.id,
+        academic_year_id: f.ay.id,
+        semester_id: f.sem.id,
+        code: "CS302",
+        name: "DBMS",
+      },
+    });
+    await prisma.staffSubjectAssignment.create({
+      data: { staff_id: f.staff2.staff.id, class_section_id: f.cls.id, subject_id: subj2.id },
+    });
+    // Set Mon & today weekday active in TimetableConfiguration so v2 applies on today's date
+    const today = getUniversityToday();
+    const todayWday = (await import("../src/common/timezone.js")).getCalendarWeekday(today);
+    await prisma.timetableConfiguration.upsert({
+      where: { university_id: f.univ.id },
+      update: { regular_weekdays: Array.from(new Set([0, 1, 2, 3, 4, todayWday])) },
+      create: {
+        university_id: f.univ.id,
+        regular_weekdays: Array.from(new Set([0, 1, 2, 3, 4, todayWday])),
+      },
+    });
+
+    // Clone v1 -> v2 and add P2 for staff2 on both Mon and today's weekday
+    const draftV2 = await app.inject({
+      method: "POST",
+      url: `/api/v1/timetable/versions/${f.monMorning.timetable_version_id}/clone-draft/`,
+      headers: authHeaderForUser(f.deptAdmin.id),
+    });
+    expect(draftV2.statusCode).toBe(201);
+    await app.inject({
+      method: "POST",
+      url: "/api/v1/timetable/sessions/",
+      payload: {
+        timetable_version: draftV2.json().id,
+        day_of_week: 0,
+        period_number: 2,
+        start_time: "10:00:00",
+        end_time: "10:50:00",
+        subject: subj2.id,
+        staff: f.staff2.staff.id,
+      },
+      headers: authHeaderForUser(f.deptAdmin.id),
+    });
+    if (todayWday !== 0) {
+      await app.inject({
+        method: "POST",
+        url: "/api/v1/timetable/sessions/",
+        payload: {
+          timetable_version: draftV2.json().id,
+          day_of_week: todayWday,
+          period_number: 1,
+          start_time: "09:00:00",
+          end_time: "09:50:00",
+          subject: f.subj.id,
+          staff: f.staff1.staff.id,
+        },
+        headers: authHeaderForUser(f.deptAdmin.id),
+      });
+      await app.inject({
+        method: "POST",
+        url: "/api/v1/timetable/sessions/",
+        payload: {
+          timetable_version: draftV2.json().id,
+          day_of_week: todayWday,
+          period_number: 2,
+          start_time: "10:00:00",
+          end_time: "10:50:00",
+          subject: subj2.id,
+          staff: f.staff2.staff.id,
+        },
+        headers: authHeaderForUser(f.deptAdmin.id),
+      });
+    }
+
+    // First mark attendance under v1 on Mon 2026-08-03 P1 (f.subj, staff1) using QR scan
+    const openV1Res = await app.inject({
+      method: "POST",
+      url: "/api/v1/attendance/sessions/open/",
+      payload: { timetable_session: f.monMorning.id, academic_date: "2026-08-03" },
+      headers: authHeaderForUser(f.staff1.user.id),
+    });
+    expect(openV1Res.statusCode).toBe(200);
+    const v1SessId = openV1Res.json().id;
+
+    // QR Scan Divya S into v1SessId
+    const scanRes = await app.inject({
+      method: "POST",
+      url: `/api/v1/attendance/sessions/${v1SessId}/scan-qr/`,
+      payload: { qr_code: okStuRes.json().qr_payload },
+      headers: authHeaderForUser(f.staff1.user.id),
+    });
+    expect(scanRes.statusCode).toBe(200);
+    expect(scanRes.json().scanned_student.registration_number).toBe("PU26CS02");
+    expect(scanRes.json().scanned_student.status).toBe("PRESENT");
+
+    // Invalid QR rejected
+    const badScanRes = await app.inject({
+      method: "POST",
+      url: `/api/v1/attendance/sessions/${v1SessId}/scan-qr/`,
+      payload: { qr_code: "PUCS:STU:00000000-0000-0000-0000-000000000000" },
+      headers: authHeaderForUser(f.staff1.user.id),
+    });
+    expect(badScanRes.statusCode).toBe(400);
+
+    // Submit v1 session (marking enr1 ABSENT, PU26CS02 PRESENT)
+    const divyaEnrId = okStuRes.json().enrollments[0].id as string;
+    const submitV1 = await app.inject({
+      method: "POST",
+      url: `/api/v1/attendance/sessions/${v1SessId}/submit/`,
+      payload: {
+        lock_immediately: true,
+        records: [
+          { student_enrollment: f.enr1.id, status: "ABSENT" },
+          { student_enrollment: divyaEnrId, status: "PRESENT" },
+        ],
+      },
+      headers: authHeaderForUser(f.staff1.user.id),
+    });
+    expect(submitV1.statusCode).toBe(200);
+
+    // Now publish v2 (changing timetable!) — old locked v1 attendance data stays immutable!
+    const pubV2 = await app.inject({
+      method: "POST",
+      url: `/api/v1/timetable/versions/${draftV2.json().id}/publish/`,
+      headers: authHeaderForUser(f.deptAdmin.id),
+    });
+    expect(pubV2.statusCode).toBe(200);
+
+    const oldAttCheck = await app.inject({
+      method: "GET",
+      url: `/api/v1/attendance/sessions/${v1SessId}/`,
+      headers: authHeaderForUser(f.deptAdmin.id),
+    });
+    expect(oldAttCheck.statusCode).toBe(200);
+    expect(oldAttCheck.json().subject_code).toBe(f.subj.code);
+    expect(oldAttCheck.json().status).toBe("LOCKED");
+
+    // On today (effective_from = today), staff1 fetches todays-effective-sessions -> ONLY sees staff1's hours, NOT staff2's P2
+    const effRes = await app.inject({
+      method: "GET",
+      url: `/api/v1/timetable/todays-effective-sessions/?date=${today}`,
+      headers: authHeaderForUser(f.staff1.user.id),
+    });
+    expect(effRes.statusCode).toBe(200);
+    expect(effRes.json().sessions.length).toBeGreaterThan(0);
+    expect(effRes.json().sessions.every((s: { staff: string }) => s.staff === f.staff1.staff.id)).toBe(true);
+    expect(effRes.json().sessions[0].course_code).toBe(f.course.code);
+    expect(effRes.json().sessions.some((s: { period_number: number }) => s.period_number === 2)).toBe(false);
+
+    // staff1 cannot open staff2's P2 slot on v2 (today)
+    const v2P2 = pubV2.json().sessions.find(
+      (s: { day_of_week: number; period_number: number }) => s.day_of_week === todayWday && s.period_number === 2
+    );
+    const hijackedOpen = await app.inject({
+      method: "POST",
+      url: "/api/v1/attendance/sessions/open/",
+      payload: { timetable_session: v2P2.id, academic_date: today },
+      headers: authHeaderForUser(f.staff1.user.id),
+    });
+    expect(hijackedOpen.statusCode).toBe(403);
+  });
 });

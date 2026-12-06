@@ -3,7 +3,6 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Navigate, useNavigate } from "react-router-dom";
 import { z } from "zod";
-import { ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -52,12 +51,14 @@ export function LoginPage() {
     <div className="flex min-h-screen items-center justify-center bg-muted/40 p-4">
       <Card className="w-full max-w-md">
         <CardHeader className="space-y-2 text-center">
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-primary text-primary-foreground">
-            <ShieldCheck className="h-6 w-6" />
-          </div>
-          <CardTitle>University ERP Sign In</CardTitle>
-          <p className="text-sm text-muted-foreground">
-            Attendance & Internal Assessment Management System
+          <img
+            src="/periyar-logo.jpg"
+            alt="Periyar University Logo"
+            className="mx-auto h-16 w-16 rounded-full bg-white object-contain p-1 shadow-sm ring-1 ring-border"
+          />
+          <CardTitle>Periyar University</CardTitle>
+          <p className="text-sm font-medium text-muted-foreground">
+            Computer Science Department
           </p>
         </CardHeader>
         <CardContent>
@@ -77,7 +78,7 @@ export function LoginPage() {
                 id="identifier"
                 type="text"
                 autoComplete="username"
-                placeholder="e.g. profsharma or staff@university.edu"
+                placeholder="e.g. admin or staff@periyaruniversity.ac.in"
                 {...register("identifier")}
               />
               {errors.identifier && (

@@ -193,8 +193,6 @@ export function TimetablePage() {
   });
 
   const [satForm, setSatForm] = useState({
-    university: "",
-    department: "",
     class_section: "",
     academic_date: "",
     mode: "FOLLOW_WEEKDAY" as
@@ -207,7 +205,8 @@ export function TimetablePage() {
     reason: "",
   });
 
-  const effectiveSatUniversity = satForm.university || universities.data?.[0]?.id || "";
+  const effectiveSatUniversity = universities.data?.[0]?.id || "";
+  const effectiveSatDept = departments.data?.[0]?.id || "";
   const activeVersion =
     (versions.data || []).find((v) => v.id === selectedVersionId) || (versions.data || [])[0];
 
@@ -274,9 +273,6 @@ export function TimetablePage() {
   );
   const personalWeekdays = includeSatInPersonalGrid ? [0, 1, 2, 3, 4, 5] : [0, 1, 2, 3, 4];
 
-  const filteredSatDepts = (departments.data || []).filter(
-    (d) => !effectiveSatUniversity || d.university === effectiveSatUniversity
-  );
   const customSatVersions = (versions.data || []).filter(
     (v) => v.is_saturday_custom && v.status === "PUBLISHED"
   );
@@ -366,7 +362,7 @@ export function TimetablePage() {
     mutationFn: () =>
       createSaturdayOverride({
         university: effectiveSatUniversity,
-        department: satForm.department || null,
+        department: effectiveSatDept || null,
         class_section: satForm.class_section || null,
         academic_date: satForm.academic_date,
         mode: satForm.mode,
@@ -969,41 +965,7 @@ export function TimetablePage() {
               </p>
             </CardHeader>
             <CardContent className="space-y-4">
-              <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-6 items-end">
-                <div>
-                  <Label>University</Label>
-                  <select
-                    aria-label="University for Saturday override"
-                    className="mt-1 h-10 w-full rounded-md border px-3 text-sm"
-                    value={effectiveSatUniversity}
-                    onChange={(e) =>
-                      setSatForm({ ...satForm, university: e.target.value, department: "" })
-                    }
-                  >
-                    <option value="">Select...</option>
-                    {(universities.data || []).map((u) => (
-                      <option key={u.id} value={u.id}>
-                        {u.code}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <Label>Department (Opt)</Label>
-                  <select
-                    aria-label="Department for Saturday override"
-                    className="mt-1 h-10 w-full rounded-md border px-2 text-sm"
-                    value={satForm.department}
-                    onChange={(e) => setSatForm({ ...satForm, department: e.target.value })}
-                  >
-                    <option value="">All Departments</option>
-                    {filteredSatDepts.map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {d.code}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 items-end">
                 <div>
                   <Label>Saturday / Working Date</Label>
                   <Input

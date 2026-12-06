@@ -189,7 +189,18 @@ export function AcademicsPage() {
                 <div><Label>Start Date</Label><Input type="date" value={semForm.start_date} onChange={(e) => setSemForm({ ...semForm, start_date: e.target.value })} /></div>
                 <div><Label>End Date</Label><Input type="date" value={semForm.end_date} onChange={(e) => setSemForm({ ...semForm, end_date: e.target.value })} /></div>
               </div>
-              <Button disabled={semMut.isPending} onClick={() => semMut.mutate(semForm)}>Create Semester</Button>
+              <Button
+                disabled={
+                  !semForm.academic_year ||
+                  !semForm.name.trim() ||
+                  !semForm.start_date ||
+                  !semForm.end_date ||
+                  semMut.isPending
+                }
+                onClick={() => semMut.mutate(semForm)}
+              >
+                Create Semester
+              </Button>
               <ul className="divide-y pt-2 text-sm">
                 {(semesters.data || []).map((s) => (
                   <li key={s.id} className="py-1.5 flex justify-between"><span>{s.academic_year_name} — {s.name}</span><span className="text-muted-foreground">{s.start_date}</span></li>
@@ -221,7 +232,12 @@ export function AcademicsPage() {
               </div>
               <div><Label>Section Name</Label><Input value={classForm.name} onChange={(e) => setClassForm({ ...classForm, name: e.target.value })} placeholder="A" /></div>
               <div><Label>Room Code</Label><Input value={classForm.room_code} onChange={(e) => setClassForm({ ...classForm, room_code: e.target.value })} placeholder="CS-101" /></div>
-              <Button disabled={classMut.isPending} onClick={() => classMut.mutate(classForm)}>Create Class Section</Button>
+              <Button
+                disabled={!classForm.course || !classForm.semester || !classForm.name.trim() || classMut.isPending}
+                onClick={() => classMut.mutate(classForm)}
+              >
+                Create Class Section
+              </Button>
             </CardContent>
           </Card>
           <Card className="lg:col-span-2">

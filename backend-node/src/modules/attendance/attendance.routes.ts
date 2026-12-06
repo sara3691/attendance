@@ -140,17 +140,6 @@ function buildAttendanceScopeWhere(
         { scheduled_staff: { user_id: user.id, is_active: true, is_deleted: false } },
         { marked_by_staff: { user_id: user.id, is_active: true, is_deleted: false } },
         {
-          class_section: {
-            staff_assignments: {
-              some: {
-                staff: { user_id: user.id, is_active: true, is_deleted: false },
-                is_active: true,
-                is_deleted: false,
-              },
-            },
-          },
-        },
-        {
           timetable_session: {
             substitute_approval: {
               some: { approved_substitute: { user_id: user.id, is_active: true, is_deleted: false } },

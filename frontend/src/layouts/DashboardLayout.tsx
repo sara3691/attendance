@@ -205,15 +205,15 @@ export function DashboardLayout() {
   );
 
   return (
-    <div className="flex h-screen overflow-hidden bg-background">
+    <div className="flex h-screen overflow-hidden bg-background print:block print:h-auto print:overflow-visible">
       {/* Desktop Sidebar — stationary full-height navigation */}
-      <aside aria-label="Primary sidebar" className="hidden h-full w-64 shrink-0 flex-col overflow-y-auto border-r bg-card md:flex">
+      <aside aria-label="Primary sidebar" className="hidden h-full w-64 shrink-0 flex-col overflow-y-auto border-r bg-card md:flex print:hidden">
         {SidebarContent}
       </aside>
 
       {/* Mobile Drawer */}
       {mobileOpen && (
-        <div className="fixed inset-0 z-50 flex md:hidden">
+        <div className="fixed inset-0 z-50 flex md:hidden print:hidden">
           <div
             className="fixed inset-0 bg-black/40"
             onClick={() => setMobileOpen(false)}
@@ -226,8 +226,8 @@ export function DashboardLayout() {
       )}
 
       {/* Main Content Shell — top bar stays pinned, only main body scrolls */}
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        <header className="flex h-14 shrink-0 items-center justify-between border-b bg-card px-4 md:px-6">
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden print:block print:overflow-visible">
+        <header className="flex h-14 shrink-0 items-center justify-between border-b bg-card px-4 md:px-6 print:hidden">
           <div className="flex items-center gap-3 min-w-0">
             <Button
               variant="ghost"
@@ -322,7 +322,7 @@ export function DashboardLayout() {
           </div>
         </header>
 
-        <main className="flex-1 overflow-y-auto p-4 md:p-6">
+        <main className="flex-1 overflow-y-auto p-4 md:p-6 print:overflow-visible print:p-0">
           <div className="mx-auto max-w-7xl">
             <Outlet />
           </div>

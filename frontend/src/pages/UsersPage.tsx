@@ -45,7 +45,10 @@ export function UsersPage() {
       const { data } = await apiClient.post("/auth/users/", {
         ...form,
         university_id: defaultUnivId || null,
-        department_id: form.role === "DEPARTMENT_ADMIN" ? (defaultDeptId || null) : null,
+        department_id:
+          form.role === "DEPARTMENT_ADMIN" || form.role === "TEACHING_STAFF"
+            ? defaultDeptId || null
+            : null,
       });
       return data;
     },
@@ -112,7 +115,22 @@ export function UsersPage() {
                 <option value="TEACHING_STAFF">Teaching Staff</option>
               </Select>
             </div>
-            <Button className="w-full" disabled={mut.isPending} onClick={() => mut.mutate()}>Create User</Button>
+            <Button
+              className="w-full"
+              disabled={
+                mut.isPending ||
+                !defaultUnivId ||
+                ((form.role === "DEPARTMENT_ADMIN" || form.role === "TEACHING_STAFF") &&
+                  !defaultDeptId) ||
+                !form.full_name.trim() ||
+                !form.username.trim() ||
+                !form.email.trim() ||
+                form.password.length < 10
+              }
+              onClick={() => mut.mutate()}
+            >
+              Create User
+            </Button>
           </CardContent>
         </Card>
 

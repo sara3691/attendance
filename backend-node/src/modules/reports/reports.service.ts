@@ -62,7 +62,7 @@ export async function getDashboardSummary(user: AuthenticatedUser) {
       };
     }
 
-    const [assignments, myLeaves, mySubs] = await Promise.all([
+    const [assignments, myLeaves, mySubs, approvedLeaveToday] = await Promise.all([
       prisma.staffSubjectAssignment.findMany({
         where: {
           staff_id: staff.id,
@@ -88,26 +88,41 @@ export async function getDashboardSummary(user: AuthenticatedUser) {
         orderBy: [{ academic_date: "desc" }, { created_at: "desc" }],
         take: 5,
       }),
+      prisma.leaveRequest.findFirst({
+        where: {
+          staff_id: staff.id,
+          status: "APPROVED",
+          start_date: { lte: today },
+          end_date: { gte: today },
+        },
+        select: { id: true },
+      }),
     ]);
 
     const assignedClasses = new Set(assignments.map((a) => a.class_section_id)).size;
     const assignedSubjects = new Set(assignments.map((a) => a.subject_id)).size;
 
-    const publishedVersions = await prisma.timetableVersion.findMany({
-      where: {
-        status: "PUBLISHED",
-        class_section: { is_deleted: false, is_active: true },
-        sessions: { some: { staff_id: staff.id, is_break: false } },
-      },
-      include: {
-        class_section: { include: { course: { include: { department: true } } } },
-        sessions: {
-          where: { staff_id: staff.id, is_break: false },
-          include: { subject: { select: { code: true, name: true } } },
-          orderBy: { period_number: "asc" },
-        },
-      },
-    });
+    const publishedVersions = approvedLeaveToday
+      ? []
+      : await prisma.timetableVersion.findMany({
+          where: {
+            status: "PUBLISHED",
+            AND: [
+              { OR: [{ effective_from: null }, { effective_from: { lte: today } }] },
+              { OR: [{ effective_to: null }, { effective_to: { gt: today } }] },
+            ],
+            class_section: { is_deleted: false, is_active: true },
+            sessions: { some: { staff_id: staff.id, is_break: false } },
+          },
+          include: {
+            class_section: { include: { course: { include: { department: true } } } },
+            sessions: {
+              where: { staff_id: staff.id, is_break: false },
+              include: { subject: { select: { code: true, name: true } } },
+              orderBy: { period_number: "asc" },
+            },
+          },
+        });
 
     const classScheduleCache = new Map<
       string,

@@ -833,5 +833,23 @@ describe("Phase 7 Domain & Security Verification: Model Exam, Saturday Override,
       headers: authHeaderForUser(f.staff1.user.id),
     });
     expect(hijackedOpen.statusCode).toBe(403);
+
+    // staff2 opens staff2's own P2 session; staff1 must NOT see staff2's session in GET /attendance/sessions/
+    const staff2Open = await app.inject({
+      method: "POST",
+      url: "/api/v1/attendance/sessions/open/",
+      payload: { timetable_session: v2P2.id, academic_date: today },
+      headers: authHeaderForUser(f.staff2.user.id),
+    });
+    expect(staff2Open.statusCode).toBe(200);
+    const staff1SessList = await app.inject({
+      method: "GET",
+      url: `/api/v1/attendance/sessions/?academic_date=${today}`,
+      headers: authHeaderForUser(f.staff1.user.id),
+    });
+    expect(staff1SessList.statusCode).toBe(200);
+    expect(
+      staff1SessList.json().results.some((r: { id: string }) => r.id === staff2Open.json().id)
+    ).toBe(false);
   });
 });

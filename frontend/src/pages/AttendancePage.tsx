@@ -45,11 +45,15 @@ function QrCameraScanner({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const lastScanRef = useRef<{ code: string; ts: number }>({ code: "", ts: 0 });
+  const onDecodeRef = useRef(onDecode);
+  const disabledRef = useRef(disabled);
+  onDecodeRef.current = onDecode;
+  disabledRef.current = disabled;
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!cameraActive || disabled) return;
+    if (!cameraActive) return;
     let stream: MediaStream | null = null;
     let rafId = 0;
     let cancelled = false;
@@ -79,7 +83,7 @@ function QrCameraScanner({
           if (cancelled) return;
           const video = videoRef.current;
           const canvas = canvasRef.current;
-          if (video && canvas && video.readyState === video.HAVE_ENOUGH_DATA) {
+          if (!disabledRef.current && video && canvas && video.readyState === video.HAVE_ENOUGH_DATA) {
             const w = video.videoWidth;
             const h = video.videoHeight;
             if (w > 0 && h > 0) {
@@ -97,7 +101,7 @@ function QrCameraScanner({
                     now - lastScanRef.current.ts > 2500
                   ) {
                     lastScanRef.current = { code: result.data, ts: now };
-                    onDecode(result.data);
+                    onDecodeRef.current(result.data);
                   }
                 }
               }
@@ -125,7 +129,7 @@ function QrCameraScanner({
         stream.getTracks().forEach((t) => t.stop());
       }
     };
-  }, [cameraActive, disabled, onDecode]);
+  }, [cameraActive]);
 
   return (
     <div className="space-y-2">
@@ -515,7 +519,7 @@ export function AttendancePage() {
               <Input
                 id="att-date"
                 type="date"
-                value={selectedDate}
+                value={selectedDate || todaysEffective.data?.date || ""}
                 onChange={(e) => setSelectedDate(e.target.value)}
               />
             </div>

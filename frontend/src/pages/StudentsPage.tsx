@@ -268,12 +268,16 @@ export function StudentsPage() {
   };
 
   const downloadQrPng = async (st: Student) => {
-    const payload = st.qr_payload || `PUCS:STU:${st.qr_token || st.id}`;
-    const url = await QRCode.toDataURL(payload, { width: 400, margin: 2 });
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `${st.registration_number}_qr.png`;
-    a.click();
+    try {
+      const payload = st.qr_payload || `PUCS:STU:${st.qr_token || st.id}`;
+      const url = await QRCode.toDataURL(payload, { width: 400, margin: 2 });
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${st.registration_number}_qr.png`;
+      a.click();
+    } catch (err) {
+      setFeedback({ type: "err", msg: extractApiErrorMessage(err) });
+    }
   };
 
   const customFields = customFieldsQuery.data || [];
@@ -551,7 +555,12 @@ export function StudentsPage() {
                 </label>
               </div>
               <Button
-                disabled={!fieldForm.label.trim() || createFieldMut.isPending}
+                disabled={
+                  !fieldForm.label.trim() ||
+                  (fieldForm.field_type === "SELECT" &&
+                    !fieldForm.optionsText.split(",").some((s) => s.trim())) ||
+                  createFieldMut.isPending
+                }
                 onClick={() => createFieldMut.mutate()}
               >
                 {createFieldMut.isPending ? "Creating..." : "Create Field"}

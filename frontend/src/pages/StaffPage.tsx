@@ -90,7 +90,19 @@ export function StaffPage() {
               </Select>
             </div>
             <div><Label>Designation</Label><Input value={form.designation} onChange={(e) => setForm({ ...form, designation: e.target.value })} /></div>
-            <Button disabled={!defaultDeptId || mut.isPending} onClick={() => mut.mutate()} className="w-full">
+            <Button
+              disabled={
+                !defaultDeptId ||
+                !form.full_name.trim() ||
+                !form.username.trim() ||
+                !form.email.trim() ||
+                form.password.length < 10 ||
+                !form.employee_code.trim() ||
+                mut.isPending
+              }
+              onClick={() => mut.mutate()}
+              className="w-full"
+            >
               {mut.isPending ? "Creating..." : "Create Staff Account"}
             </Button>
           </CardContent>

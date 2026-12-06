@@ -174,7 +174,12 @@ export function SubjectsPage() {
                   {filteredAssignSubjects.map((sb) => <option key={sb.id} value={sb.id}>{sb.code} - {sb.name} ({sb.semester_name})</option>)}
                 </select>
               </div>
-              <Button disabled={assignMut.isPending} onClick={() => assignMut.mutate(assignForm)}>Assign Staff</Button>
+              <Button
+                disabled={!assignForm.staff || !assignForm.class_section || !assignForm.subject || assignMut.isPending}
+                onClick={() => assignMut.mutate(assignForm)}
+              >
+                Assign Staff
+              </Button>
             </CardContent>
           </Card>
         </div>

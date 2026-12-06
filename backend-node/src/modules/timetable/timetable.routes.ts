@@ -14,7 +14,7 @@ import {
   requireUniversityAdmin,
   RoleChoices,
 } from "../accounts/permissions.js";
-import { getApplicableHoliday } from "../holidays/holidays.service.js";
+import { getApplicableHoliday, selectBlockingHoliday } from "../holidays/holidays.service.js";
 import {
   publishTimetableVersion,
   resolveEffectiveDaySchedule,
@@ -931,7 +931,8 @@ export async function timetableRoutes(app: FastifyInstance) {
         sessions: {
           where: {
             is_break: false,
-            ...(q.subject ? { subject_id: q.subject } : {}),
+            subject_id: q.subject ? q.subject : { not: null },
+            staff_id: { not: null },
           },
           include: sessionInclude,
           orderBy: { period_number: "asc" },
@@ -948,18 +949,10 @@ export async function timetableRoutes(app: FastifyInstance) {
       }
     >();
 
-    const effectiveItems: Array<{
-      session: SessionWithIncludes;
-      isSubstitute: boolean;
-      effectiveSource: string;
-    }> = [];
-    const blockedClasses: Array<{ class_section_id: string; class_section_label: string; reason: string }> = [];
-    const seenClassBlock = new Set<string>();
-
-    for (const tv of publishedVersions) {
-      const cls = tv.class_section;
-      if (targetDate < cls.semester.start_date || targetDate > cls.semester.end_date) continue;
-
+    const getClassDayContext = async (cls: {
+      id: string;
+      course: { department_id: string; department: { university_id: string } };
+    }) => {
       let resolved = classResolutionCache.get(cls.id);
       if (!resolved) {
         const [resolution, holidays] = await Promise.all([
@@ -985,8 +978,23 @@ export async function timetableRoutes(app: FastifyInstance) {
         resolved = { resolution, holidays };
         classResolutionCache.set(cls.id, resolved);
       }
+      return resolved;
+    };
 
-      const { resolution, holidays } = resolved;
+    const effectiveItems: Array<{
+      session: SessionWithIncludes;
+      isSubstitute: boolean;
+      effectiveSource: string;
+    }> = [];
+    const blockedClasses: Array<{ class_section_id: string; class_section_label: string; reason: string }> = [];
+    const seenClassBlock = new Set<string>();
+    const seenRegularClass = new Set<string>();
+
+    for (const tv of publishedVersions) {
+      const cls = tv.class_section;
+      if (targetDate < cls.semester.start_date || targetDate > cls.semester.end_date) continue;
+
+      const { resolution, holidays } = await getClassDayContext(cls);
       if (!resolution.allowed) {
         if (!seenClassBlock.has(cls.id)) {
           seenClassBlock.add(cls.id);
@@ -1001,22 +1009,16 @@ export async function timetableRoutes(app: FastifyInstance) {
 
       if (resolution.customVersionId) {
         if (tv.id !== resolution.customVersionId) continue;
-      } else if (tv.is_saturday_custom) {
-        continue;
+      } else {
+        if (tv.is_saturday_custom) continue;
+        if (seenRegularClass.has(cls.id)) continue;
+        seenRegularClass.add(cls.id);
       }
 
       for (const s of tv.sessions) {
         if (!resolution.customVersionId && s.day_of_week !== resolution.effectiveWeekday) continue;
         if (isStaffOnly && s.staff_id !== staffProfile?.id) continue;
-
-        const blockingHoliday = holidays.find((h) => {
-          if (h.holiday_type === "SPECIAL_WORKING_DAY") return false;
-          if (h.holiday_type === "FULL_DAY") return true;
-          if (h.holiday_type === "HALF_DAY_MORNING" && s.start_time < "12:30:00") return true;
-          if (h.holiday_type === "HALF_DAY_AFTERNOON" && s.start_time >= "12:30:00") return true;
-          return false;
-        });
-        if (blockingHoliday) continue;
+        if (selectBlockingHoliday(holidays, s.start_time)) continue;
 
         effectiveItems.push({
           session: s,
@@ -1033,13 +1035,38 @@ export async function timetableRoutes(app: FastifyInstance) {
           approved_substitute_id: staffProfile.id,
           valid_date: targetDate,
         },
-        include: { timetable_session: { include: sessionInclude } },
+        include: {
+          timetable_session: {
+            include: {
+              ...sessionInclude,
+              timetable_version: {
+                include: {
+                  class_section: {
+                    include: {
+                      course: { include: { department: true } },
+                      semester: true,
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
       });
       for (const sub of subApprovals) {
         const s = sub.timetable_session;
-        if (q.class_section && s.timetable_version.class_section_id !== q.class_section) continue;
-        if (q.course && s.timetable_version.class_section.course.id !== q.course) continue;
+        if (s.is_break || !s.subject_id || !s.staff_id) continue;
+        const tv = s.timetable_version;
+        const cls = tv.class_section;
+        if (q.class_section && cls.id !== q.class_section) continue;
+        if (q.course && cls.course.id !== q.course) continue;
         if (q.subject && s.subject_id !== q.subject) continue;
+        if (targetDate < cls.semester.start_date || targetDate > cls.semester.end_date) continue;
+
+        const { resolution, holidays } = await getClassDayContext(cls);
+        if (!resolution.allowed) continue;
+        if (selectBlockingHoliday(holidays, s.start_time)) continue;
+
         if (!effectiveItems.some((item) => item.session.id === s.id)) {
           effectiveItems.push({
             session: s,
